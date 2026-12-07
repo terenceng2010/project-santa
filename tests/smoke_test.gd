@@ -176,6 +176,14 @@ func _run() -> void:
 	santa.input.forced.erase("zoom")
 	await frames(30)
 	check(not santa.zooming and is_equal_approx(santa.zoom_level, 1.0), "releasing zoom restores the view")
+	var bell: AmmoBell = m.bells[0]
+	santa.ammo["candy_cane_rifle"] = 1.0
+	santa.global_position = bell.global_position + Vector3(0, 0.2, 0)
+	santa.velocity = Vector3.ZERO
+	await frames(3)
+	check(santa.ammo["candy_cane_rifle"] == Characters.WEAPONS["candy_cane_rifle"].ammo and not bell.active, "ammo bell refills ammo and goes away")
+	santa.global_position = Vector3(-30, 0.3, 0)
+	await frames(2)
 	var tin := PlayerInput.new()
 	tin.kind = PlayerInput.Kind.TOUCH
 	var tc := TouchControls.new()

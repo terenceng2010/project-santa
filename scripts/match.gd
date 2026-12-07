@@ -8,6 +8,7 @@ var world: World
 var players: Array[Player] = []
 var huds: Array[Hud] = []
 var presents: Array[Present] = []
+var bells: Array[AmmoBell] = []
 var time_left := Game.MATCH_SECONDS
 var match_over := false
 var result_text := ""
@@ -55,6 +56,7 @@ func _ready() -> void:
 	for p in players:
 		by_slot[p.slot] = p
 	_spawn_presents()
+	_spawn_bells()
 	_build_pause_menu()
 	_warm_up_effects()
 	Sfx.play("start")
@@ -270,7 +272,7 @@ func build_snapshot() -> Array:
 	projectiles = projectiles.filter(func(x): return is_instance_valid(x))
 	for pj in projectiles:
 		projs.append([pj.net_id, pj.global_position, pj.velocity, pj.weapon.color, float(pj.weapon.get("size", 0.15)), pj.weapon.get("shape", "")])
-	var snap := [time_left, match_over, result_text, ps, prs, projs, _net_events]
+	var snap := [time_left, match_over, result_text, ps, prs, projs, _net_events, bells.map(func(b): return b.active)]
 	_net_events = []
 	return snap
 
@@ -305,6 +307,12 @@ func apply_snapshot(snap: Array) -> void:
 			if pr.state == Present.State.HOME:
 				pr.rotation = Vector3.ZERO
 	_apply_projectiles(snap[5])
+	var bell_states: Array = snap[7]
+	for i in mini(bell_states.size(), bells.size()):
+		var b := bells[i]
+		if b.active and not bell_states[i] and own_player and own_player.global_position.distance_to(b.global_position) < 3.0:
+			Sfx.play("jingle", 1.2, -4.0)
+		b.active = bell_states[i]
 	for ev in snap[6]:
 		match ev[0]:
 			"tracer": spawn_tracer(ev[1], ev[2], ev[3])
@@ -352,6 +360,21 @@ func _viewport_cell(grid: GridContainer) -> SubViewportContainer:
 	container.add_child(sv)
 	grid.add_child(container)
 	return container
+
+
+func _spawn_bells() -> void:
+	for pos in World.BELL_SPOTS:
+		var b := AmmoBell.new()
+		arena.add_child(b)
+		b.global_position = pos
+		bells.append(b)
+
+
+func _update_bells(delta: float) -> void:
+	for b in bells:
+		var p := b.tick(delta, players)
+		if p:
+			p._sfx("jingle", 1.2, -4.0)
 
 
 func _spawn_presents() -> void:
@@ -423,6 +446,7 @@ func _physics_process(delta: float) -> void:
 			Game.back_to_menu()
 		return
 	time_left -= delta
+	_update_bells(delta)
 	_update_presents(delta)
 	var s := scores()
 	if time_left <= 0.0 or s[0] == presents.size() or s[1] == presents.size():

@@ -14,6 +14,8 @@ const CHANNEL_W := 3.0
 const CHANNEL_CEIL := -0.9
 const POOL_Z := 28.5
 const POOL_R := 1.8
+# Ammo bells: inside each side fort and out on the four flanks.
+const BELL_SPOTS := [Vector3(38.5, 0, 0), Vector3(-38.5, 0, 0), Vector3(18, 0, 22), Vector3(-18, 0, 22), Vector3(18, 0, -22), Vector3(-18, 0, -22)]
 
 var ornament_mats: Array[StandardMaterial3D] = []
 var _t := 0.0
