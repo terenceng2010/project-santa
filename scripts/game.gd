@@ -27,6 +27,10 @@ func start_match(configs: Array) -> void:
 
 func back_to_menu() -> void:
 	get_tree().paused = false
+	if Net.is_host():
+		Net.end_remote_match()
+	elif Net.is_client():
+		Net.leave()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	get_tree().change_scene_to_file(menu_scene)
 

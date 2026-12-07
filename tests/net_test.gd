@@ -1,0 +1,115 @@
+extends Node
+
+# Two-process network check. Run the host first, then the client:
+#   godot --headless --path . res://tests/net_test.tscn -- host
+#   godot --headless --path . res://tests/net_test.tscn -- client
+
+var failures := 0
+
+
+func check(cond: bool, label: String) -> void:
+	print(("PASS " if cond else "FAIL ") + label, "  t=", Time.get_unix_time_from_system())
+	if not cond:
+		failures += 1
+
+
+func wait(sec: float) -> void:
+	await get_tree().create_timer(sec).timeout
+
+
+func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	if args.has("client"):
+		_client.call_deferred()
+	else:
+		_host.call_deferred()
+
+
+func _host() -> void:
+	Net.host()
+	var t := 0.0
+	var limit := 60.0 if OS.get_cmdline_user_args().has("any") else 20.0
+	while Net.remote_players.is_empty() and t < limit:
+		await wait(0.1)
+		t += 0.1
+	check(Net.remote_players.size() == 1, "client joined the host lobby")
+	if Net.remote_players.is_empty():
+		_finish()
+		return
+	var id: int = Net.remote_players.keys()[0]
+	await wait(0.5)
+	if not OS.get_cmdline_user_args().has("any"):
+		check(Net.remote_players[id].character == "reindeer" and Net.remote_players[id].team == 1, "client's lobby choice reached the host")
+	var configs := [
+		{"slot": 0, "team": 0, "character": "santa", "joy": -1},
+		{"slot": 4, "team": 1, "character": "reindeer", "joy": -1, "peer": id},
+	]
+	Game.player_configs = configs
+	Net.start_remote_match(configs)
+	var m = load("res://scenes/match.tscn").instantiate()
+	add_child(m)
+	await wait(0.5)
+	var remote: Player = m.by_slot[4]
+	var local: Player = m.by_slot[0]
+	var start := remote.global_position
+	var t1 := 0.0
+	while remote.global_position.distance_to(start) <= 2.0 and t1 < 25.0:
+		await wait(0.1)
+		t1 += 0.1
+	await wait(0.3)
+	check(remote.global_position.distance_to(start) > 2.0, "remote player moves from the client's input")
+	var t2 := 0.0
+	while Vector2(remote.velocity.x, remote.velocity.z).length() > 0.2 and t2 < 3.0:
+		await wait(0.05)
+		t2 += 0.05
+	local.global_position = remote.global_position + Basis(Vector3.UP, remote.yaw) * Vector3(0, 0, -6)
+	local.protection = 0.0
+	var hp := local.hp
+	var t3 := 0.0
+	while local.hp >= hp and t3 < (40.0 if OS.get_cmdline_user_args().has("any") else 8.0):
+		await wait(0.1)
+		t3 += 0.1
+	check(remote.shot_count > 0, "remote player fires from the client's input")
+	check(local.hp < hp, "remote player's shots hit the host's player")
+	# Give the client time to finish its own checks before the host goes away.
+	await wait(5.0)
+	_finish()
+
+
+func _client() -> void:
+	# The match replaces the current scene on the client, so step aside to keep this test running.
+	var stand_in := Node.new()
+	get_tree().root.add_child(stand_in)
+	get_tree().current_scene = stand_in
+	Net.my_choice = {"team": 1, "character": "reindeer", "ready": true}
+	Net.join("127.0.0.1")
+	var t := 0.0
+	while not (get_tree().current_scene and get_tree().current_scene.has_method("apply_snapshot")) and t < 25.0:
+		await wait(0.1)
+		t += 0.1
+	var m = get_tree().current_scene
+	check(m and m.has_method("apply_snapshot"), "client loaded the match")
+	if not (m and m.has_method("apply_snapshot")):
+		_finish()
+		return
+	await wait(0.5)
+	var me: Player = m.own_player
+	check(me != null and me.slot == 4, "client controls its assigned player")
+	var start := me.global_position
+	m.client_input.forced["move"] = Vector2(0, 1)
+	await wait(2.0)
+	m.client_input.forced["move"] = Vector2.ZERO
+	check(me.global_position.distance_to(start) > 2.0, "client sees its own player move via snapshots")
+	await wait(0.3)
+	m.client_input.forced["fire"] = true
+	await wait(2.0)
+	m.client_input.forced["fire"] = false
+	check(me.shot_count > 0, "client sees its own shots")
+	var host_player: Player = m.by_slot[0]
+	check(host_player.hp < host_player.stats.hp, "client sees the host's player take damage")
+	_finish()
+
+
+func _finish() -> void:
+	print("NET TEST DONE, failures: %d" % failures)
+	get_tree().quit()

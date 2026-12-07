@@ -1,7 +1,7 @@
 class_name PlayerInput
 extends RefCounted
 
-enum Kind { KB_LEFT, KB_RIGHT, PAD }
+enum Kind { KB_LEFT, KB_RIGHT, PAD, TOUCH, NET }
 
 const MOUSE_SENS := 0.0025
 const KEY_TURN := 2.6
@@ -14,6 +14,18 @@ var _prev := {}
 var _edge := {}
 # Lets tests hold buttons without a real device.
 var forced := {}
+# TOUCH: written by the on-screen controls. Look is accumulated radians.
+var touch_held := {}
+var touch_move := Vector2.ZERO
+var touch_look := Vector2.ZERO
+# NET: the latest packet from a remote client. Presses are latched until the next poll.
+var net_move := Vector2.ZERO
+var net_yaw := 0.0
+var net_pitch := 0.0
+var net_has_aim := false
+var _net_held := {}
+var _net_pressed := {}
+var _net_frame := {}
 
 
 static func for_slot(slot: int, joy_id: int) -> PlayerInput:
@@ -28,6 +40,10 @@ static func for_slot(slot: int, joy_id: int) -> PlayerInput:
 
 
 func poll() -> void:
+	if kind == Kind.NET:
+		for a in Net.BUTTONS:
+			_net_frame[a] = _net_held.get(a, false) or _net_pressed.get(a, false)
+		_net_pressed.clear()
 	for a in ["jump", "switch", "interact", "drop", "melee", "w1", "w2", "w3", "w4", "zoom", "left", "right", "up", "down", "confirm", "leave", "info"]:
 		var now := _held(a)
 		_edge[a] = now and not _prev.get(a, false)
@@ -44,6 +60,7 @@ func just(action: String) -> bool:
 
 func drop_key_name() -> String:
 	match kind:
+		Kind.TOUCH, Kind.NET: return "Drop"
 		Kind.KB_LEFT: return "G"
 		Kind.KB_RIGHT: return "Y"
 		_: return "B"
@@ -51,6 +68,7 @@ func drop_key_name() -> String:
 
 func zoom_key_name() -> String:
 	match kind:
+		Kind.TOUCH, Kind.NET: return "Zoom"
 		Kind.KB_LEFT: return "Right mouse"
 		Kind.KB_RIGHT: return "M"
 		_: return "LT"
@@ -58,6 +76,7 @@ func zoom_key_name() -> String:
 
 func interact_key_name() -> String:
 	match kind:
+		Kind.TOUCH, Kind.NET: return "Use"
 		Kind.KB_LEFT: return "E"
 		Kind.KB_RIGHT: return "O"
 		_: return "X"
@@ -70,6 +89,10 @@ func _key(k: Key) -> bool:
 func _held(action: String) -> bool:
 	if forced.has(action):
 		return forced[action]
+	if kind == Kind.NET:
+		return _net_frame.get(action, false)
+	if kind == Kind.TOUCH:
+		return touch_held.get(action, false)
 	var menu := _menu_held(action)
 	if menu >= 0:
 		return menu == 1
@@ -148,6 +171,7 @@ func _menu_held(action: String) -> int:
 
 func info_key_name() -> String:
 	match kind:
+		Kind.TOUCH, Kind.NET: return "Info"
 		Kind.KB_LEFT: return "E"
 		Kind.KB_RIGHT: return "O"
 		_: return "Y"
@@ -155,13 +179,20 @@ func info_key_name() -> String:
 
 func confirm_key_name() -> String:
 	match kind:
+		Kind.TOUCH, Kind.NET: return "Ready"
 		Kind.KB_LEFT: return "Space"
 		Kind.KB_RIGHT: return "H"
 		_: return "A"
 
 
 func fire() -> bool:
+	if forced.has("fire"):
+		return forced.fire
 	match kind:
+		Kind.NET:
+			return _net_frame.get("fire", false)
+		Kind.TOUCH:
+			return touch_held.get("fire", false)
 		Kind.KB_LEFT:
 			return Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or _key(KEY_F)
 		Kind.KB_RIGHT:
@@ -191,6 +222,10 @@ func move() -> Vector2:
 			if joy >= 0:
 				v = _stick(JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y)
 				v.y = -v.y
+		Kind.TOUCH:
+			v = touch_move
+		Kind.NET:
+			v = net_move
 	return v.limit_length(1.0)
 
 
@@ -209,7 +244,44 @@ func look(delta: float) -> Vector2:
 				var s := _stick(JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y)
 				s = s * s.length()
 				return Vector2(-s.x * PAD_TURN, -s.y * PAD_TURN * 0.7) * delta
+		Kind.TOUCH:
+			var l := touch_look
+			touch_look = Vector2.ZERO
+			return l
 	return Vector2.ZERO
+
+
+func net_apply(move_v: Vector2, yaw: float, pitch: float, held_mask: int, pressed_mask: int) -> void:
+	net_move = move_v.limit_length(1.0)
+	net_yaw = yaw
+	net_pitch = pitch
+	net_has_aim = true
+	for i in Net.BUTTONS.size():
+		var a: String = Net.BUTTONS[i]
+		_net_held[a] = held_mask & (1 << i) != 0
+		if pressed_mask & (1 << i):
+			_net_pressed[a] = true
+
+
+func net_clear() -> void:
+	net_move = Vector2.ZERO
+	_net_held.clear()
+	_net_pressed.clear()
+
+
+# Client side: packs this device's buttons for the host.
+func button_masks() -> Vector2i:
+	var held_mask := 0
+	var pressed_mask := 0
+	for i in Net.BUTTONS.size():
+		var a: String = Net.BUTTONS[i]
+		var h := fire() if a == "fire" else _held(a)
+		if h:
+			held_mask |= 1 << i
+		if h and not _prev.get("net_" + a, false):
+			pressed_mask |= 1 << i
+		_prev["net_" + a] = h
+	return Vector2i(held_mask, pressed_mask)
 
 
 func _stick(ax: JoyAxis, ay: JoyAxis) -> Vector2:

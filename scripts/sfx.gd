@@ -39,6 +39,11 @@ func _ready() -> void:
 	_streams["bonk"] = _make(0.18, func(t, _i): return (sin(TAU * (240.0 - t * 400.0) * t) + _noise() * 0.3) * _env(t, 0.18, 18.0), 0.4, 0.4)
 	_streams["jingle"] = _make(1.0, func(t, _i): return _bell(t, [1319.0, 1319.0, 1319.0, 1568.0, 1047.0], 0.09) * 0.5, 0.5)
 	_streams["start"] = _make(1.2, func(t, _i): return _bell(t, [659.0, 659.0, 659.0, 523.0, 784.0], 0.15) * 0.6, 0.5)
+	# Web plays sounds as browser-side samples (no per-frame mixing, so no crackle); register them up front.
+	if OS.has_feature("web"):
+		for st in _streams.values():
+			AudioServer.register_stream_as_sample(st)
+
 
 func play(sound: String, pitch := 1.0, volume_db := 0.0) -> void:
 	if not _streams.has(sound):

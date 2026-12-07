@@ -48,6 +48,14 @@ var _recoil := 0.0
 var _anim_t := 0.0
 var zooming := false
 var zoom_level := 1.0
+# Network: on clients every player is a puppet driven by host snapshots.
+var puppet := false
+var net_on_floor := true
+var net_target := Vector3.ZERO
+var net_target_yaw := 0.0
+var net_target_pitch := 0.0
+var shot_count := 0
+var melee_count := 0
 
 var sleigh_partner: Player = null
 var is_driver := false
@@ -106,11 +114,12 @@ func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_mat
 	_build_view_models()
 
 
+# Layer bits: 0 world, 1-8 each player's body (hidden from their own camera), 9-16 each player's first-person props.
 static func view_layer_bit(p_slot: int) -> int:
-	return 1 << (p_slot + 5)
+	return 1 << (p_slot + 9)
 
 
-const ALL_VIEW_BITS := 0b1111 << 5
+const ALL_VIEW_BITS := 0xFF << 9
 
 
 func _build_weapon_models() -> void:
@@ -224,6 +233,8 @@ func place_at_spawn() -> void:
 
 
 func _physics_process(delta: float) -> void:
+	if puppet:
+		return
 	input.poll()
 	hurt_flash = maxf(0.0, hurt_flash - delta)
 	hit_marker = maxf(0.0, hit_marker - delta)
@@ -241,9 +252,15 @@ func _physics_process(delta: float) -> void:
 	var target_zoom := Characters.zoom_of(weapons()[weapon_index])
 	zooming = input.held("zoom") and can_fire() and not swimming and target_zoom > 1.0 and _melee_anim <= 0.0
 	zoom_level = move_toward(zoom_level, target_zoom if zooming else 1.0, delta * 12.0)
-	var lk := input.look(delta) / zoom_level
-	yaw = wrapf(yaw + lk.x, -PI, PI)
-	pitch = clampf(pitch + lk.y, deg_to_rad(-85), deg_to_rad(85))
+	if input.kind == PlayerInput.Kind.NET:
+		# Remote clients aim locally and send absolute angles, so aiming never waits on the network.
+		if input.net_has_aim:
+			yaw = wrapf(input.net_yaw, -PI, PI)
+			pitch = clampf(input.net_pitch, deg_to_rad(-85), deg_to_rad(85))
+	else:
+		var lk := input.look(delta) / zoom_level
+		yaw = wrapf(yaw + lk.x, -PI, PI)
+		pitch = clampf(pitch + lk.y, deg_to_rad(-85), deg_to_rad(85))
 
 	if input.just("drop") and carrying:
 		game_match.drop_carried(self)
@@ -432,6 +449,7 @@ func melee_weapon() -> Dictionary:
 
 func _melee(w: Dictionary) -> void:
 	_melee_anim = 1.0
+	melee_count += 1
 	Sfx.play("swing", 1.3 - capsule.radius * 0.6, -6.0)
 	var xf := camera_transform()
 	var excludes: Array[RID] = [get_rid()]
@@ -485,6 +503,7 @@ func _shoot(w: Dictionary) -> void:
 		_melee(w)
 		return
 	_recoil = 1.0
+	shot_count += 1
 	var snd := "heal" if w.get("heal", false) else ("throw" if w.projectile else "shoot")
 	Sfx.play(snd, 1.25 - capsule.radius * 0.6, -13.0)
 	var spread: float = w.spread * (0.35 if zooming else 1.0)
@@ -526,6 +545,8 @@ func camera_transform() -> Transform3D:
 
 
 func _process(delta: float) -> void:
+	if puppet:
+		_puppet_smooth(delta)
 	_belly_t = move_toward(_belly_t, 1.0 if belly else 0.0, delta * 6.0)
 	if model and not is_driver:
 		model.visible = protection <= 0.0 or fmod(protection, 0.25) > 0.1
@@ -568,7 +589,7 @@ func _animate(delta: float) -> void:
 	_melee_anim = maxf(0.0, _melee_anim - delta * 3.5)
 	_recoil = maxf(0.0, _recoil - delta * 8.0)
 	var hspeed := Vector2(velocity.x, velocity.z).length()
-	var grounded := is_on_floor() and not swimming and not belly
+	var grounded := (net_on_floor if puppet else is_on_floor()) and not swimming and not belly
 	var moving := grounded and hspeed > 0.5 and not is_passenger
 	_walk_amp = move_toward(_walk_amp, clampf(hspeed / float(stats.speed), 0.0, 1.0) if moving else 0.0, delta * 5.0)
 	if moving:
@@ -748,3 +769,89 @@ func leave_sleigh() -> void:
 		collision_mask = 3
 		model.rotation.y = 0.0
 		global_position += Basis(Vector3.UP, rotation.y) * Vector3(2.0, 0.5, 0)
+
+
+func net_state() -> Array:
+	var flags := int(dead) | int(swimming) << 1 | int(belly) << 2 | int(gliding) << 3 | int(is_on_floor()) << 4 		| int(is_driver) << 5 | int(is_passenger) << 6 | int(zooming) << 7
+	var ammo_list := []
+	for id in weapons():
+		ammo_list.append(ammo.get(id, -1.0))
+	return [slot, global_position, yaw, pitch, velocity, hp, flags, weapon_index, ammo_list, protection,
+		respawn_timer, zoom_level, hurt_flash, hit_marker, shot_count, melee_count,
+		sleigh_partner.slot if sleigh_partner else -1]
+
+
+# own = this client's player: it keeps its locally aimed yaw and pitch.
+func net_apply_state(st: Array, own: bool, by_slot: Dictionary) -> void:
+	var was_dead := dead
+	var was_swimming := swimming
+	var old_hp := hp
+	var old_marker := hit_marker
+	net_target = st[1]
+	if own and not (was_dead and not (int(st[6]) & 1)):
+		pass
+	else:
+		yaw = st[2]
+		pitch = st[3]
+	net_target_yaw = st[2]
+	net_target_pitch = st[3]
+	velocity = st[4]
+	hp = st[5]
+	var flags: int = st[6]
+	dead = flags & 1 != 0
+	swimming = flags & 2 != 0
+	belly = flags & 4 != 0
+	gliding = flags & 8 != 0
+	net_on_floor = flags & 16 != 0
+	zooming = flags & 128 != 0
+	weapon_index = st[7]
+	var ammo_list: Array = st[8]
+	for i in mini(ammo_list.size(), weapons().size()):
+		if float(ammo_list[i]) >= 0.0:
+			ammo[weapons()[i]] = ammo_list[i]
+	protection = st[9]
+	respawn_timer = st[10]
+	zoom_level = st[11]
+	hurt_flash = st[12]
+	hit_marker = maxf(hit_marker, st[13])
+	if int(st[14]) != shot_count:
+		shot_count = st[14]
+		_recoil = 1.0
+		if own:
+			var w := current_weapon()
+			Sfx.play("heal" if w.get("heal", false) else ("throw" if w.projectile else "shoot"), 1.25 - capsule.radius * 0.6, -13.0)
+	if int(st[15]) != melee_count:
+		melee_count = st[15]
+		_melee_anim = 1.0
+	var partner_slot: int = st[16]
+	var driver := flags & 32 != 0
+	if partner_slot >= 0 and sleigh_partner == null and by_slot.has(partner_slot):
+		enter_sleigh(by_slot[partner_slot], driver)
+	elif partner_slot < 0 and sleigh_partner != null:
+		leave_sleigh()
+	visible = not dead
+	# Phones only get the sounds that matter to their own player; the TV plays the rest.
+	if own:
+		if dead and not was_dead:
+			Sfx.play("splat")
+		elif hp < old_hp - 0.5:
+			Sfx.play("hurt", 1.0, -8.0)
+		if hit_marker > 0.1 and old_marker <= 0.05:
+			Sfx.play("hit", 1.0, -6.0)
+		if swimming and not was_swimming:
+			Sfx.play("splash", 1.0, -6.0)
+	if was_dead != dead or global_position.distance_to(net_target) > 6.0:
+		global_position = net_target
+
+
+func _puppet_smooth(delta: float) -> void:
+	var k := 1.0 - exp(-delta * 18.0)
+	global_position = global_position.lerp(net_target, k)
+	if not (camera and camera.current):
+		yaw = lerp_angle(yaw, net_target_yaw, k)
+		pitch = lerpf(pitch, net_target_pitch, k)
+	if is_passenger and sleigh_partner:
+		rotation.y = sleigh_partner.yaw
+		model.rotation.y = yaw - sleigh_partner.yaw
+	else:
+		rotation.y = yaw

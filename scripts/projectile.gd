@@ -6,6 +6,7 @@ var weapon: Dictionary
 var velocity := Vector3.ZERO
 var life := 4.0
 var game_match: Node
+var net_id := 0
 
 
 func setup(p_shooter: Player, pos: Vector3, vel: Vector3, w: Dictionary, p_match: Node) -> void:

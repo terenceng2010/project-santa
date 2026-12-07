@@ -17,6 +17,18 @@ var arena: Node3D
 var _fx_mats := {}
 var _unit_box := ModelBuilder.box(Vector3.ONE)
 var _unit_sphere := ModelBuilder.sphere(0.5)
+var by_slot := {}
+var projectiles: Array[Projectile] = []
+var _next_proj_id := 0
+var _net_events: Array = []
+var _snapshot_t := 0.0
+var split_view: Control
+var tv_view: Control
+var tv_label: Label
+var tv_messages: Array[String] = []
+var own_player: Player
+var client_input: PlayerInput
+var _proj_visuals := {}
 
 
 func _ready() -> void:
@@ -35,25 +47,43 @@ func _ready() -> void:
 			{"slot": 0, "team": 0, "character": "santa", "joy": -1},
 			{"slot": 1, "team": 1, "character": "penguin", "joy": -1},
 		]
-	_build_viewports(configs)
+	if Net.is_client():
+		_build_client_view(configs)
+	else:
+		_build_viewports(configs)
+	for p in players:
+		by_slot[p.slot] = p
 	_spawn_presents()
 	_build_pause_menu()
 	_warm_up_effects()
 	Sfx.play("start")
-	for c in configs:
-		if c.slot == 0:
-			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if _has_mouse_player():
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _build_viewports(configs: Array) -> void:
+	var local: Array = configs.filter(func(c): return not c.has("peer"))
 	var grid := GridContainer.new()
 	grid.set_anchors_preset(Control.PRESET_FULL_RECT)
 	grid.add_theme_constant_override("h_separation", 4)
 	grid.add_theme_constant_override("v_separation", 4)
-	grid.columns = 1 if configs.size() == 1 else 2
+	grid.columns = 1 if local.size() <= 1 else 2
 	add_child(grid)
+	split_view = grid
+	_build_tv_view()
 
 	for c in configs:
+		if c.has("peer"):
+			var inp: PlayerInput = Net.remote_inputs.get(c.peer)
+			if inp == null:
+				inp = PlayerInput.new()
+				inp.kind = PlayerInput.Kind.NET
+			var rp := Player.new()
+			rp.setup(c.slot, c.team, c.character, inp, self, world)
+			arena.add_child(rp)
+			rp.place_at_spawn()
+			players.append(rp)
+			continue
 		var container := _viewport_cell(grid)
 		var sv: SubViewport = container.get_child(0)
 		var cam := Camera3D.new()
@@ -75,7 +105,8 @@ func _build_viewports(configs: Array) -> void:
 		sv.add_child(hud)
 		huds.append(hud)
 
-	if configs.size() == 3:
+	_set_tv_mode(local.is_empty())
+	if local.size() == 3:
 		var container := _viewport_cell(grid)
 		var sv: SubViewport = container.get_child(0)
 		var cam := Camera3D.new()
@@ -84,6 +115,212 @@ func _build_viewports(configs: Array) -> void:
 		sv.add_child(cam)
 		cam.current = true
 		cam.look_at_from_position(Vector3(0, 62, 46), Vector3(0, 0, 4), Vector3.UP)
+
+
+# The TV can show everyone's split views or one overview camera; the host toggles with Tab or Back.
+func _build_tv_view() -> void:
+	var holder := SubViewportContainer.new()
+	holder.stretch = true
+	holder.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var sv := SubViewport.new()
+	sv.msaa_3d = Viewport.MSAA_2X
+	holder.add_child(sv)
+	add_child(holder)
+	var cam := Camera3D.new()
+	cam.fov = 55.0
+	cam.far = 300.0
+	cam.cull_mask = 0xFFFFF & ~Player.ALL_VIEW_BITS
+	sv.add_child(cam)
+	cam.current = true
+	cam.look_at_from_position(Vector3(0, 70, 58), Vector3(0, 0, 3), Vector3.UP)
+	tv_label = Label.new()
+	tv_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	tv_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	tv_label.add_theme_font_size_override("font_size", 30)
+	tv_label.add_theme_constant_override("outline_size", 8)
+	tv_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	holder.add_child(tv_label)
+	tv_view = holder
+
+
+func _set_tv_mode(overview: bool) -> void:
+	if tv_view == null:
+		return
+	var has_split := split_view.get_child_count() > 0
+	overview = overview or not has_split
+	tv_view.visible = overview
+	split_view.visible = not overview
+	(tv_view.get_child(0) as SubViewport).render_target_update_mode = SubViewport.UPDATE_ALWAYS if overview else SubViewport.UPDATE_DISABLED
+	for cell in split_view.get_children():
+		(cell.get_child(0) as SubViewport).render_target_update_mode = SubViewport.UPDATE_DISABLED if overview else SubViewport.UPDATE_ALWAYS
+
+
+func toggle_tv_mode() -> void:
+	if tv_view:
+		_set_tv_mode(not tv_view.visible)
+
+
+func _update_tv_label() -> void:
+	if tv_label == null or not tv_view.visible:
+		return
+	var s := scores()
+	var t := maxi(0, int(ceil(time_left)))
+	var lines := ["RED %d     %d:%02d     %d BLUE" % [s[0], t / 60, t % 60, s[1]]]
+	if match_over:
+		lines.append(result_text)
+	lines.append_array(tv_messages)
+	var url := Net.join_url()
+	if url != "" and not match_over:
+		lines.append("Phones: %s" % url)
+	tv_label.text = "\n".join(lines)
+
+
+# Client: one full-screen view of my own player; every player is a puppet driven by host snapshots.
+func _build_client_view(configs: Array) -> void:
+	var grid := GridContainer.new()
+	grid.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(grid)
+	split_view = grid
+	client_input = PlayerInput.new()
+	client_input.kind = PlayerInput.Kind.TOUCH if TouchControls.wanted() else PlayerInput.Kind.KB_LEFT
+	for c in configs:
+		var p := Player.new()
+		var mine: bool = c.slot == Net.my_slot
+		var inp := client_input
+		if not mine:
+			inp = PlayerInput.new()
+			inp.kind = PlayerInput.Kind.NET
+		p.setup(c.slot, c.team, c.character, inp, self, world)
+		p.puppet = true
+		p.collision_layer = 0
+		p.collision_mask = 0
+		arena.add_child(p)
+		p.place_at_spawn()
+		p.net_target = p.global_position
+		players.append(p)
+		if mine:
+			own_player = p
+			var container := _viewport_cell(grid)
+			var sv: SubViewport = container.get_child(0)
+			var cam := Camera3D.new()
+			cam.fov = 80.0
+			cam.far = 300.0
+			sv.add_child(cam)
+			cam.current = true
+			p.camera = cam
+			var hud := Hud.new()
+			hud.player = p
+			hud.game_match = self
+			sv.add_child(hud)
+			huds.append(hud)
+	if client_input.kind == PlayerInput.Kind.TOUCH:
+		_add_touch_controls()
+
+
+func _add_touch_controls() -> void:
+	client_input.kind = PlayerInput.Kind.TOUCH
+	var layer := CanvasLayer.new()
+	layer.layer = 5
+	add_child(layer)
+	var tc := TouchControls.new()
+	tc.input = client_input
+	layer.add_child(tc)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _client_tick(delta: float) -> void:
+	if own_player == null:
+		return
+	var lk := client_input.look(delta) / maxf(own_player.zoom_level, 1.0)
+	own_player.yaw = wrapf(own_player.yaw + lk.x, -PI, PI)
+	own_player.pitch = clampf(own_player.pitch + lk.y, deg_to_rad(-85), deg_to_rad(85))
+	var masks := client_input.button_masks()
+	if client_input.wheel_switch():
+		masks.y |= 1 << Net.BUTTONS.find("switch")
+	Net.client_input.rpc_id(1, client_input.move(), own_player.yaw, own_player.pitch, masks.x, masks.y)
+
+
+func build_snapshot() -> Array:
+	var ps := []
+	for p in players:
+		ps.append(p.net_state())
+	var prs := []
+	for pr in presents:
+		prs.append([pr.state, pr.pile_team, pr.carrier.slot if is_instance_valid(pr.carrier) else -1, pr.global_position])
+	var projs := []
+	projectiles = projectiles.filter(func(x): return is_instance_valid(x))
+	for pj in projectiles:
+		projs.append([pj.net_id, pj.global_position, pj.velocity, pj.weapon.color, float(pj.weapon.get("size", 0.15)), pj.weapon.get("shape", "")])
+	var snap := [time_left, match_over, result_text, ps, prs, projs, _net_events]
+	_net_events = []
+	return snap
+
+
+func apply_snapshot(snap: Array) -> void:
+	if not Net.is_client():
+		return
+	time_left = snap[0]
+	match_over = snap[1]
+	result_text = snap[2]
+	for st in snap[3]:
+		var p: Player = by_slot.get(int(st[0]))
+		if p:
+			p.net_apply_state(st, p == own_player, by_slot)
+	var prs: Array = snap[4]
+	for i in mini(prs.size(), presents.size()):
+		var pr := presents[i]
+		var d: Array = prs[i]
+		var team: int = d[1]
+		if team != pr.pile_team:
+			pr.pile_team = team
+			pr.refresh_color()
+		pr.state = d[0]
+		var carrier: Player = by_slot.get(int(d[2]))
+		if pr.carrier and pr.carrier != carrier:
+			pr.carrier.carrying = null
+		pr.carrier = carrier
+		if carrier:
+			carrier.carrying = pr
+		else:
+			pr.global_position = d[3]
+			if pr.state == Present.State.HOME:
+				pr.rotation = Vector3.ZERO
+	_apply_projectiles(snap[5])
+	for ev in snap[6]:
+		match ev[0]:
+			"tracer": spawn_tracer(ev[1], ev[2], ev[3])
+			"puff": spawn_puff(ev[1], ev[2], ev[3])
+			"msg": announce(ev[1])
+
+
+func _apply_projectiles(list: Array) -> void:
+	var seen := {}
+	for d in list:
+		var id: int = d[0]
+		seen[id] = true
+		var mi: MeshInstance3D = _proj_visuals.get(id)
+		if mi == null:
+			mi = MeshInstance3D.new()
+			mi.mesh = _unit_sphere
+			mi.material_override = fx_mat("projectile", d[3])
+			mi.scale = Vector3.ONE * float(d[4]) * 2.0
+			if d[5] == "arrow":
+				mi.scale = Vector3(0.05, 0.05, 0.8)
+			arena.add_child(mi)
+			_proj_visuals[id] = mi
+		mi.global_position = d[1]
+		var v: Vector3 = d[2]
+		if v.length_squared() > 0.01 and absf(v.normalized().y) < 0.999:
+			mi.look_at(mi.global_position + v, Vector3.UP)
+	for id in _proj_visuals.keys():
+		if not seen.has(id):
+			_proj_visuals[id].queue_free()
+			_proj_visuals.erase(id)
+
+
+func _net_event(ev: Array) -> void:
+	if Net.is_host() and Net.peer_count() > 0:
+		_net_events.append(ev)
 
 
 func _viewport_cell(grid: GridContainer) -> SubViewportContainer:
@@ -151,8 +388,16 @@ func presents_at_tree() -> int:
 
 
 func _physics_process(delta: float) -> void:
+	if Net.is_client():
+		_client_tick(delta)
+		return
 	if get_tree().paused:
 		return
+	_snapshot_t -= delta
+	if _snapshot_t <= 0.0 and Net.is_host() and Net.peer_count() > 0:
+		_snapshot_t = 1.0 / Net.SNAPSHOT_RATE
+		Net.send_snapshot(build_snapshot())
+	_update_tv_label()
 	if match_over:
 		end_timer -= delta
 		if end_timer <= 0.0:
@@ -257,6 +502,11 @@ func on_player_died(p: Player, killer: Player) -> void:
 
 
 func announce(text: String) -> void:
+	_net_event(["msg", text])
+	tv_messages.append(text)
+	if tv_messages.size() > 3:
+		tv_messages.pop_front()
+	get_tree().create_timer(4.0).timeout.connect(func(): tv_messages.erase(text))
 	for h in huds:
 		h.push_message(text)
 
@@ -297,6 +547,9 @@ func spawn_projectile(shooter: Player, pos: Vector3, vel: Vector3, w: Dictionary
 	var pr := Projectile.new()
 	arena.add_child(pr)
 	pr.setup(shooter, pos, vel, w, self)
+	pr.net_id = _next_proj_id
+	_next_proj_id += 1
+	projectiles.append(pr)
 
 
 func splash(pos: Vector3, radius: float, damage: float, attacker: Player) -> void:
@@ -309,6 +562,7 @@ func splash(pos: Vector3, radius: float, damage: float, attacker: Player) -> voi
 
 
 func spawn_tracer(from: Vector3, to: Vector3, color: Color) -> void:
+	_net_event(["tracer", from, to, color])
 	var len := from.distance_to(to)
 	if len < 0.1:
 		return
@@ -324,6 +578,7 @@ func spawn_tracer(from: Vector3, to: Vector3, color: Color) -> void:
 
 
 func spawn_puff(pos: Vector3, color: Color, size: float) -> void:
+	_net_event(["puff", pos, color, size])
 	var mi := MeshInstance3D.new()
 	mi.mesh = _unit_sphere
 	mi.material_override = fx_mat("puff", color)
@@ -418,6 +673,10 @@ func _build_pause_menu() -> void:
 
 
 func _toggle_pause() -> void:
+	if Net.is_client():
+		pause_layer.visible = not pause_layer.visible
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if pause_layer.visible else (Input.MOUSE_MODE_CAPTURED if _has_mouse_player() else Input.MOUSE_MODE_VISIBLE)
+		return
 	var paused := not get_tree().paused
 	get_tree().paused = paused
 	pause_layer.visible = paused
@@ -429,14 +688,24 @@ func _toggle_pause() -> void:
 
 func _has_mouse_player() -> bool:
 	for p in players:
-		if p.slot == 0:
+		if p.input.kind == PlayerInput.Kind.KB_LEFT:
 			return true
 	return false
+
+
+func _input(event: InputEvent) -> void:
+	# A browser that didn't report a touchscreen still gets touch controls on the first tap.
+	if event is InputEventScreenTouch and client_input and client_input.kind != PlayerInput.Kind.TOUCH:
+		_add_touch_controls()
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		_toggle_pause()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB and not Net.is_client():
+		toggle_tv_mode()
+	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_BACK and not Net.is_client():
+		toggle_tv_mode()
 	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_START:
 		_toggle_pause()
 	elif event is InputEventMouseButton and event.pressed and not get_tree().paused:

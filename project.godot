@@ -5,18 +5,21 @@ config_version=5
 [application]
 
 config/name="Project Santa"
-run/main_scene="res://scenes/lobby.tscn"
+run/main_scene="res://scenes/boot.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [autoload]
 
 Game="*res://scripts/game.gd"
 Sfx="*res://scripts/sfx.gd"
+Net="*res://scripts/net.gd"
 
 [display]
 
 window/size/viewport_width=1600
 window/size/viewport_height=900
+window/stretch/mode.web="canvas_items"
+window/stretch/aspect.web="expand"
 
 [physics]
 

@@ -63,6 +63,26 @@ Every weapon has a role (long-range, splash, close spray, sidearm, healing...) a
 
 Each player uses their own controls: press the join button (Space / H / gamepad A), pick a character with left/right (A-D / J-L / stick), switch team with up/down, then press join again to ready up. Each card shows the character's HP, speed and weapons. Q / U / B backs out. When everyone is ready and both teams have a player, a 3-second countdown starts the match. F1 opens the old setup screen, kept for debugging.
 
+## Phones (play over home Wi-Fi)
+
+The PC always hosts. People at the PC play split-screen as above, and friends join from their phone browser on the same Wi-Fi. Both kinds of player share one lobby and one match.
+
+1. Export the web build once (and again after code changes):
+   ```
+   C:\software\Godot_v4.7.2-stable_win64_console.exe --headless --path . --export-release "Web" build/web/index.html
+   ```
+2. Run the game on the PC. The character-select screen shows "Phones join at http://192.168.x.x:8080". The first time, Windows Firewall asks about Godot; allow it on private networks.
+3. Friends open that address on their phone (same Wi-Fi, not a guest network), pick a character and team, and tap READY. The match starts when every player, local and phone, is ready and both teams have someone.
+
+On the phone: drag on the left side to move, drag on the right side to aim, and use the FIRE, JUMP, MELEE, ZOOM, SWAP, USE and DROP buttons. Dragging while holding FIRE also aims. Phones play their own shot, hit, hurt and splash sounds; the TV plays everything.
+
+On the TV, Tab (or a gamepad's Back/Select button) switches between the split-screen views and an overview camera. If nobody is playing at the PC, the TV shows the overview.
+
+Notes:
+- The page is plain http, which browsers don't count as a secure context. The custom page in `web/shell.html` skips Godot's secure-context check and stands in for the audio worklet browsers hide over http. Nothing changes on the phones themselves.
+- A second copy of the game can join as a client for testing: `Godot... --path . -- --client 127.0.0.1`.
+- `build/windows/ProjectSanta.exe` (from `--export-release "Windows Desktop"`) also hosts, and finds the web build in `build/web`.
+
 ## Map
 
 Night-time snowfield with a frozen lake around a lit Christmas tree island. Three holes in the ice lead to open water (only the Penguin is quick in there). Underwater channels run from the lake to a pool at each home base. Everyone swims where they look, so any character can dive in (look down and swim), but the Penguin is by far the fastest. Bases sit at each end with snow walls and side forts for cover.
@@ -71,19 +91,22 @@ Night-time snowfield with a frozen lake around a lit Christmas tree island. Thre
 
 - `scripts/game.gd`: autoload with match settings, player configs and mouse input.
 - `scripts/characters.gd`: all class and weapon stats in one place, tune here.
-- `scripts/match.gd`: split-screen setup, present rules, sleigh, scoring, pause.
+- `scripts/match.gd`: split-screen setup, present rules, sleigh, scoring, pause, TV view, host snapshots and the client view.
+- `scripts/net.gd`: hosting, joining, lobby sync and input/snapshot messages (WebSocket).
+- `scripts/web_server.gd`: serves the web build to phones. `scripts/client_lobby.gd`: phone character select. `scripts/touch_controls.gd`: on-screen phone controls.
 - `scripts/player.gd`: movement, swimming, ice, shooting, damage, respawn.
 - `scripts/world.gd`: the map, built in code.
 - `scripts/model_builder.gd`: low-poly character models from primitives, with joints for the walk animation.
 - `scripts/weapon_models.gd`: low-poly weapon props, held in hand and shown in first person.
 - `scripts/sfx.gd`: placeholder sound effects synthesised in code (no audio files yet).
+- `tests/net_test.tscn`: two-process network test (run with `-- host`, then another copy with `-- client`).
 - `tests/smoke_test.tscn`: headless rules test. `tests/screenshot.tscn`: renders 4-player screenshots. `tests/perf_test.tscn`: frame-time check while firing.
 
 ```
 C:\software\Godot_v4.7.2-stable_win64_console.exe --headless --path . res://tests/smoke_test.tscn
 ```
 
-Uses the GL Compatibility renderer and no C#, so a web export stays possible.
+Uses the GL Compatibility renderer and no C#, so the web export works.
 
 ## License
 

@@ -9,6 +9,7 @@ var inputs: Array[PlayerInput] = []
 var slots: Array = []
 var cards: Array = []
 var footer: Label
+var phones_label: Label
 var countdown_label: Label
 var countdown := -1.0
 var _t := 0.0
@@ -17,6 +18,7 @@ var _t := 0.0
 func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	Game.menu_scene = "res://scenes/lobby.tscn"
+	Net.host()
 	_build_background()
 	_build_layout()
 	_refresh_pads()
@@ -109,6 +111,11 @@ func _build_layout() -> void:
 		row.add_child(card.root)
 		cards.append(card)
 
+	phones_label = Label.new()
+	phones_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	phones_label.add_theme_font_size_override("font_size", 19)
+	phones_label.add_theme_color_override("font_color", Color(0.8, 0.85, 1.0))
+	v.add_child(phones_label)
 	footer = Label.new()
 	footer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	footer.add_theme_font_size_override("font_size", 22)
@@ -331,8 +338,31 @@ func _handle_input(i: int, inp: PlayerInput) -> void:
 		Sfx.play("drop")
 
 
+func _update_phones() -> void:
+	var url := Net.join_url()
+	var lines: Array[String] = []
+	if Net.status_text != "":
+		lines.append(Net.status_text)
+	elif url == "":
+		lines.append("Phones: connect this PC to Wi-Fi to let phones join")
+	elif WebServer.find_web_build() == "":
+		lines.append("Phones: export the web build first (see README), then open %s" % url)
+	else:
+		lines.append("Phones join at  %s" % url)
+	var parts: Array[String] = []
+	for id in Net.remote_players:
+		var p: Dictionary = Net.remote_players[id]
+		parts.append("%s: %s %s%s" % [p.name, Game.TEAM_NAMES[p.team], Characters.CLASSES[p.character].name, " READY" if p.ready else ""])
+	if not parts.is_empty():
+		lines.append("    ".join(parts))
+	phones_label.text = "
+".join(lines)
+
+
 func _update_start(delta: float) -> void:
+	_update_phones()
 	var joined := slots.filter(func(s): return s.joined)
+	joined.append_array(Net.remote_players.values())
 	var teams := {}
 	for s in joined:
 		teams[s.team] = true
@@ -368,7 +398,21 @@ func _start() -> void:
 		Game.lobby_state[i] = {"joined": s.joined, "team": s.team, "character": s.character}
 		if s.joined:
 			configs.append({"slot": i, "team": s.team, "character": s.character, "joy": inputs[i].joy})
+	# Phones take the slots no local player is using, phone slots first so local devices keep theirs.
+	var used := {}
+	for c in configs:
+		used[c.slot] = true
+	var free: Array[int] = []
+	for sl in [4, 5, 6, 7, 0, 1, 2, 3]:
+		if not used.has(sl):
+			free.append(sl)
+	for id in Net.remote_players:
+		if free.is_empty():
+			break
+		var p: Dictionary = Net.remote_players[id]
+		configs.append({"slot": free.pop_front(), "team": p.team, "character": p.character, "joy": -1, "peer": id})
 	set_process(false)
+	Net.start_remote_match(configs)
 	Game.start_match(configs)
 
 

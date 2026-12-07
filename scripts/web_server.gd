@@ -1,0 +1,110 @@
+class_name WebServer
+extends Node
+
+# Tiny static file server so phones can load the web build straight from the host PC.
+
+const TYPES := {
+	"html": "text/html; charset=utf-8", "js": "application/javascript", "wasm": "application/wasm",
+	"pck": "application/octet-stream", "png": "image/png", "svg": "image/svg+xml", "json": "application/json",
+	"ico": "image/x-icon", "css": "text/css",
+}
+const CHUNK := 1024 * 1024
+
+var root_dir := ""
+var _server := TCPServer.new()
+var _clients: Array[Dictionary] = []
+var _cache := {}
+
+
+func start(port: int) -> void:
+	root_dir = find_web_build()
+	var err := _server.listen(port)
+	if err != OK:
+		push_warning("Web server couldn't listen on port %d (error %d)" % [port, err])
+
+
+func is_running() -> bool:
+	return _server.is_listening()
+
+
+static func find_web_build() -> String:
+	var exe_dir := OS.get_executable_path().get_base_dir()
+	var candidates := [
+		ProjectSettings.globalize_path("res://build/web"),
+		exe_dir.path_join("web"),
+		exe_dir.path_join("build/web"),
+		exe_dir.path_join("../web"),
+	]
+	for d in candidates:
+		if FileAccess.file_exists(d.path_join("index.html")):
+			return d
+	return ""
+
+
+func _process(_delta: float) -> void:
+	while _server.is_connection_available():
+		var conn := _server.take_connection()
+		_clients.append({"conn": conn, "buf": PackedByteArray(), "out": PackedByteArray(), "sent": 0, "t": 0.0})
+	for c in _clients.duplicate():
+		_service(c, _delta)
+
+
+func _service(c: Dictionary, delta: float) -> void:
+	var conn: StreamPeerTCP = c.conn
+	conn.poll()
+	c.t += delta
+	if conn.get_status() != StreamPeerTCP.STATUS_CONNECTED or c.t > 60.0:
+		_clients.erase(c)
+		return
+	if c.out.is_empty():
+		var avail := conn.get_available_bytes()
+		if avail > 0:
+			var got := conn.get_partial_data(avail)
+			if got[0] == OK:
+				c.buf.append_array(got[1])
+		var text: String = c.buf.get_string_from_ascii()
+		if text.find("\r\n\r\n") >= 0:
+			c.out = _respond(text.get_slice("\r\n", 0))
+			c.sent = 0
+		return
+	var end := mini(c.sent + CHUNK, c.out.size())
+	var res := conn.put_partial_data(c.out.slice(c.sent, end))
+	if res[0] == OK:
+		c.sent += res[1]
+	if c.sent >= c.out.size():
+		conn.disconnect_from_host()
+		_clients.erase(c)
+
+
+func _respond(request_line: String) -> PackedByteArray:
+	var parts := request_line.split(" ")
+	if parts.size() < 2 or parts[0] != "GET":
+		return _status(405, "Method not allowed")
+	var path := parts[1].get_slice("?", 0).uri_decode()
+	if path == "/":
+		path = "/index.html"
+	if root_dir == "":
+		return _status(503, "The web build hasn't been exported yet. See the README (Phones).")
+	if path.contains("..") or path.contains("\\"):
+		return _status(404, "Not found")
+	var file := root_dir.path_join(path.trim_prefix("/"))
+	var body: PackedByteArray
+	if _cache.has(file):
+		body = _cache[file]
+	elif FileAccess.file_exists(file):
+		body = FileAccess.get_file_as_bytes(file)
+		_cache[file] = body
+	else:
+		return _status(404, "Not found")
+	var head := "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" % [TYPES.get(file.get_extension(), "application/octet-stream"), body.size()]
+	var out := head.to_ascii_buffer()
+	out.append_array(body)
+	return out
+
+
+func _status(code: int, msg: String) -> PackedByteArray:
+	var body := ("<h2>%s</h2>" % msg).to_utf8_buffer()
+	var head := "HTTP/1.1 %d %s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % [code, msg, body.size()]
+	var out := head.to_ascii_buffer()
+	out.append_array(body)
+	return out
