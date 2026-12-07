@@ -231,6 +231,8 @@ func _add_touch_controls() -> void:
 func _client_tick(delta: float) -> void:
 	if own_player == null:
 		return
+	if own_player.dead:
+		client_input.touch_zoom_on = false
 	var lk := client_input.look(delta) / maxf(own_player.zoom_level, 1.0)
 	own_player.yaw = wrapf(own_player.yaw + lk.x, -PI, PI)
 	own_player.pitch = clampf(own_player.pitch + lk.y, deg_to_rad(-85), deg_to_rad(85))

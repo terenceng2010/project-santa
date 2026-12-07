@@ -12,6 +12,7 @@ var _touches := {}
 var _stick_origin := Vector2.ZERO
 var _stick_pos := Vector2.ZERO
 var _stick_index := -1
+var _drawn_zoom := false
 
 
 static func wanted() -> bool:
@@ -26,6 +27,12 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_fit()
 	get_viewport().size_changed.connect(_fit)
+
+
+func _process(_delta: float) -> void:
+	if input != null and input.touch_zoom_on != _drawn_zoom:
+		_drawn_zoom = input.touch_zoom_on
+		queue_redraw()
 
 
 func _fit() -> void:
@@ -62,9 +69,13 @@ func _input(event: InputEvent) -> void:
 		var pos: Vector2 = event.position
 		if event.pressed:
 			var b := _button_at(pos)
-			if b != "":
+			if b == "zoom":
+				input.touch_zoom_on = not input.touch_zoom_on
+			elif b != "":
 				_touches[event.index] = {"role": b, "last": pos}
 				input.touch_held[b] = true
+				if b == "switch" or b == "melee":
+					input.touch_zoom_on = false
 			elif pos.x < size.x * 0.4 and _stick_index < 0:
 				_touches[event.index] = {"role": "stick", "last": pos}
 				_stick_index = event.index
@@ -100,17 +111,18 @@ func _input(event: InputEvent) -> void:
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	for b in _buttons():
-		var held: bool = input != null and input.touch_held.get(b[0], false)
-		draw_circle(b[2], b[3], Color(1, 1, 1, 0.32 if held else 0.14))
-		draw_arc(b[2], b[3], 0, TAU, 40, Color(1, 1, 1, 0.5), 3.0)
+		var held: bool = input != null and (input.touch_held.get(b[0], false) or (b[0] == "zoom" and input.touch_zoom_on))
+		draw_circle(b[2], b[3], Color(1, 1, 1, 0.75 if held else 0.45))
+		draw_arc(b[2], b[3], 0, TAU, 40, Color(0, 0, 0, 0.7), 3.0)
 		var fs := 26 if b[3] > 60.0 else 20
 		var tw := font.get_string_size(b[1], HORIZONTAL_ALIGNMENT_CENTER, -1, fs).x
-		draw_string(font, b[2] + Vector2(-tw * 0.5, fs * 0.35), b[1], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(1, 1, 1, 0.85))
+		draw_string(font, b[2] + Vector2(-tw * 0.5, fs * 0.35), b[1], HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0, 0, 0, 0.95))
 	if _stick_index >= 0:
-		draw_circle(_stick_origin, STICK_RADIUS, Color(1, 1, 1, 0.1))
-		draw_arc(_stick_origin, STICK_RADIUS, 0, TAU, 48, Color(1, 1, 1, 0.4), 3.0)
-		draw_circle(_stick_pos, 45.0, Color(1, 1, 1, 0.4))
+		draw_circle(_stick_origin, STICK_RADIUS, Color(1, 1, 1, 0.25))
+		draw_arc(_stick_origin, STICK_RADIUS, 0, TAU, 48, Color(0, 0, 0, 0.6), 3.0)
+		draw_circle(_stick_pos, 45.0, Color(1, 1, 1, 0.7))
+		draw_arc(_stick_pos, 45.0, 0, TAU, 32, Color(0, 0, 0, 0.7), 3.0)
 	else:
 		var hint := Vector2(200, size.y - 200)
-		draw_arc(hint, STICK_RADIUS, 0, TAU, 48, Color(1, 1, 1, 0.18), 3.0)
-		draw_string(font, hint + Vector2(-40, 8), "MOVE", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(1, 1, 1, 0.4))
+		draw_arc(hint, STICK_RADIUS, 0, TAU, 48, Color(0, 0, 0, 0.35), 3.0)
+		draw_string(font, hint + Vector2(-40, 8), "MOVE", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, Color(0, 0, 0, 0.6))

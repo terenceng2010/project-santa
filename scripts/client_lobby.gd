@@ -210,6 +210,8 @@ func _refresh() -> void:
 		var me: bool = id == multiplayer.get_unique_id()
 		lines.append("%s%s: %s, %s%s" % [p.name, " (you)" if me else "", Characters.CLASSES[p.character].name, Game.TEAM_NAMES[p.team], "  READY" if p.ready else ""])
 	players_label.text = "Phones in the lobby:\n" + "\n".join(lines) if not lines.is_empty() else ""
+	if _iphone_in_browser():
+		players_label.text += "\n\nTip: for full screen on iPhone, tap Share, then Add to Home Screen, and open the game from there."
 	var key: String = Net.my_choice.character + str(Net.my_choice.team)
 	if key != _model_key:
 		_model_key = key
@@ -217,6 +219,12 @@ func _refresh() -> void:
 			_model.queue_free()
 		_model = ModelBuilder.build(Net.my_choice.character, Game.TEAM_COLORS[Net.my_choice.team])
 		preview_root.add_child(_model)
+
+
+func _iphone_in_browser() -> bool:
+	if not OS.has_feature("web_ios"):
+		return false
+	return JavaScriptBridge.eval("navigator.standalone === true", true) != true
 
 
 func _process(delta: float) -> void:

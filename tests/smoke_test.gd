@@ -176,6 +176,28 @@ func _run() -> void:
 	santa.input.forced.erase("zoom")
 	await frames(30)
 	check(not santa.zooming and is_equal_approx(santa.zoom_level, 1.0), "releasing zoom restores the view")
+	var tin := PlayerInput.new()
+	tin.kind = PlayerInput.Kind.TOUCH
+	var tc := TouchControls.new()
+	tc.input = tin
+	add_child(tc)
+	await frames(1)
+	var zoom_at: Vector2 = tc._buttons().filter(func(x): return x[0] == "zoom")[0][2]
+	var tap := InputEventScreenTouch.new()
+	tap.position = zoom_at
+	tap.pressed = true
+	tc._input(tap)
+	tap.pressed = false
+	tc._input(tap)
+	tin.poll()
+	check(tin.held("zoom"), "phone zoom stays on after a tap")
+	var sw := InputEventScreenTouch.new()
+	sw.position = tc._buttons().filter(func(x): return x[0] == "switch")[0][2]
+	sw.pressed = true
+	tc._input(sw)
+	tin.poll()
+	check(not tin.held("zoom"), "phone zoom turns off on weapon switch")
+	tc.queue_free()
 
 	santa.global_position = Vector3(-30, 0.3, 0)
 	santa.yaw = 0.0

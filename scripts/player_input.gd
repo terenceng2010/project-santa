@@ -18,6 +18,8 @@ var forced := {}
 var touch_held := {}
 var touch_move := Vector2.ZERO
 var touch_look := Vector2.ZERO
+# Thumbs are busy enough on a phone, so zoom is a tap toggle there.
+var touch_zoom_on := false
 # NET: the latest packet from a remote client. Presses are latched until the next poll.
 var net_move := Vector2.ZERO
 var net_yaw := 0.0
@@ -92,6 +94,8 @@ func _held(action: String) -> bool:
 	if kind == Kind.NET:
 		return _net_frame.get(action, false)
 	if kind == Kind.TOUCH:
+		if action == "zoom":
+			return touch_zoom_on
 		return touch_held.get(action, false)
 	var menu := _menu_held(action)
 	if menu >= 0:

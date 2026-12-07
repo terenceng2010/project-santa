@@ -709,6 +709,8 @@ func die(killer: Player) -> void:
 	if sleigh_partner:
 		game_match.split_sleigh(self)
 	dead = true
+	if input:
+		input.touch_zoom_on = false
 	Sfx.play("splat")
 	hp = 0.0
 	respawn_timer = RESPAWN_TIME
