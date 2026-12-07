@@ -17,8 +17,16 @@ func setup(p_shooter: Player, pos: Vector3, vel: Vector3, w: Dictionary, p_match
 	var mi := MeshInstance3D.new()
 	mi.mesh = p_match._unit_sphere
 	mi.scale = Vector3.ONE * float(w.get("size", 0.15)) * 2.0
+	if w.get("shape", "") == "arrow":
+		mi.scale = Vector3(0.05, 0.05, 0.8)
 	mi.material_override = p_match.fx_mat("projectile", w.color)
 	add_child(mi)
+	_face_velocity()
+
+
+func _face_velocity() -> void:
+	if velocity.length_squared() > 0.01 and absf(velocity.normalized().y) < 0.999:
+		look_at(global_position + velocity if is_inside_tree() else position + velocity, Vector3.UP)
 
 
 func _physics_process(delta: float) -> void:
@@ -40,6 +48,8 @@ func _physics_process(delta: float) -> void:
 		_impact(hit.position, hit.collider)
 		return
 	global_position = to
+	if weapon.get("shape", "") == "arrow":
+		_face_velocity()
 
 
 func _impact(pos: Vector3, collider: Object) -> void:

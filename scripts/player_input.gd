@@ -28,7 +28,7 @@ static func for_slot(slot: int, joy_id: int) -> PlayerInput:
 
 
 func poll() -> void:
-	for a in ["jump", "switch", "interact", "drop", "melee", "w1", "w2", "w3", "w4", "left", "right", "up", "down", "confirm", "leave", "info"]:
+	for a in ["jump", "switch", "interact", "drop", "melee", "w1", "w2", "w3", "w4", "zoom", "left", "right", "up", "down", "confirm", "leave", "info"]:
 		var now := _held(a)
 		_edge[a] = now and not _prev.get(a, false)
 		_prev[a] = now
@@ -47,6 +47,13 @@ func drop_key_name() -> String:
 		Kind.KB_LEFT: return "G"
 		Kind.KB_RIGHT: return "Y"
 		_: return "B"
+
+
+func zoom_key_name() -> String:
+	match kind:
+		Kind.KB_LEFT: return "Right mouse"
+		Kind.KB_RIGHT: return "M"
+		_: return "LT"
 
 
 func interact_key_name() -> String:
@@ -78,6 +85,7 @@ func _held(action: String) -> bool:
 				"w3": return _key(KEY_3)
 				"w4": return _key(KEY_4)
 				"melee": return _key(KEY_V) or Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE)
+				"zoom": return Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or _key(KEY_C)
 		Kind.KB_RIGHT:
 			match action:
 				"jump": return _key(KEY_H)
@@ -85,6 +93,7 @@ func _held(action: String) -> bool:
 				"interact": return _key(KEY_O)
 				"drop": return _key(KEY_Y)
 				"melee": return _key(KEY_N) or _key(KEY_KP_1)
+				"zoom": return _key(KEY_M) or _key(KEY_KP_2)
 		Kind.PAD:
 			if joy < 0:
 				return false
@@ -94,6 +103,7 @@ func _held(action: String) -> bool:
 				"interact": return Input.is_joy_button_pressed(joy, JOY_BUTTON_X)
 				"drop": return Input.is_joy_button_pressed(joy, JOY_BUTTON_B)
 				"melee": return Input.is_joy_button_pressed(joy, JOY_BUTTON_RIGHT_STICK)
+				"zoom": return Input.get_joy_axis(joy, JOY_AXIS_TRIGGER_LEFT) > 0.4
 	return false
 
 
@@ -169,6 +179,8 @@ func wheel_switch() -> bool:
 
 # x = strafe right, y = forward.
 func move() -> Vector2:
+	if forced.has("move"):
+		return forced.move
 	var v := Vector2.ZERO
 	match kind:
 		Kind.KB_LEFT:

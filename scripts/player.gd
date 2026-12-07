@@ -6,7 +6,7 @@ const RESPAWN_TIME := 4.0
 const SLEIGH_SPEED := 18.0
 const SLEIGH_SEAT := Vector3(0, 0.55, 1.2)
 const PICKUP_SPEED_MULT := 0.85
-const SPAWN_PROTECTION := 3.0
+const SPAWN_PROTECTION := 10.0
 
 var slot := 0
 var team := 0
@@ -41,6 +41,13 @@ var _glide_snd := 0.0
 var ammo := {}
 var _empty_click := 0.0
 var _belly_t := 0.0
+var _walk_phase := 0.0
+var _walk_amp := 0.0
+var _melee_anim := 0.0
+var _recoil := 0.0
+var _anim_t := 0.0
+var zooming := false
+var zoom_level := 1.0
 
 var sleigh_partner: Player = null
 var is_driver := false
@@ -52,6 +59,9 @@ var name_tag: Label3D
 var col_shape: CollisionShape3D
 var capsule: CapsuleShape3D
 var sleigh_box: BoxShape3D
+var hand_models := {}
+var view_root: Node3D
+var view_models := {}
 
 
 func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_match: Node, p_world: World) -> void:
@@ -91,7 +101,61 @@ func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_mat
 	name_tag.no_depth_test = false
 	name_tag.position.y = stats.height + 0.45
 	add_child(name_tag)
+	_build_weapon_models()
 	ModelBuilder.set_layers(self, own_layer_bit())
+	_build_view_models()
+
+
+static func view_layer_bit(p_slot: int) -> int:
+	return 1 << (p_slot + 5)
+
+
+const ALL_VIEW_BITS := 0b1111 << 5
+
+
+func _build_weapon_models() -> void:
+	var hand: Node3D = (model.get_meta("hand") if model.has_meta("hand") else null)
+	if hand == null:
+		return
+	var scl := clampf(float(stats.height) / 1.9, 0.65, 1.1)
+	for id in weapons():
+		if id in WeaponModels.BODY_MELEE:
+			continue
+		var m := WeaponModels.build(id)
+		if m == null:
+			continue
+		m.rotation.x = -PI * 0.5
+		m.scale = Vector3.ONE * scl
+		m.visible = false
+		hand.add_child(m)
+		hand_models[id] = m
+
+
+# First-person props live on a per-player layer that only that player's camera renders.
+func _build_view_models() -> void:
+	view_root = Node3D.new()
+	view_root.name = "ViewModel"
+	view_root.top_level = true
+	add_child(view_root)
+	for id in weapons():
+		if id == "antler_butt":
+			continue
+		var m := WeaponModels.build(id)
+		if m == null:
+			continue
+		m.visible = false
+		m.scale = Vector3.ONE * 0.42
+		view_root.add_child(m)
+		view_models[id] = m
+	ModelBuilder.set_layers(view_root, view_layer_bit(slot))
+	_no_shadows(view_root)
+
+
+func _no_shadows(n: Node) -> void:
+	if n is GeometryInstance3D:
+		n.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for c in n.get_children():
+		_no_shadows(c)
 
 
 func own_layer_bit() -> int:
@@ -144,7 +208,7 @@ func eye_height() -> float:
 
 
 func can_fire() -> bool:
-	return not dead and carrying == null and not is_driver
+	return not dead and not is_driver
 
 
 func center() -> Vector3:
@@ -174,7 +238,10 @@ func _physics_process(delta: float) -> void:
 			_respawn()
 		return
 
-	var lk := input.look(delta)
+	var target_zoom := Characters.zoom_of(weapons()[weapon_index])
+	zooming = input.held("zoom") and can_fire() and not swimming and target_zoom > 1.0 and _melee_anim <= 0.0
+	zoom_level = move_toward(zoom_level, target_zoom if zooming else 1.0, delta * 12.0)
+	var lk := input.look(delta) / zoom_level
 	yaw = wrapf(yaw + lk.x, -PI, PI)
 	pitch = clampf(pitch + lk.y, deg_to_rad(-85), deg_to_rad(85))
 
@@ -211,6 +278,8 @@ func _move(delta: float) -> void:
 	var speed: float = stats.speed
 	if carrying:
 		speed *= PICKUP_SPEED_MULT
+	if zooming:
+		speed *= 0.55 if scoped() else 0.8
 	var was_swimming := swimming
 	var probe: float = stats.radius if swimming else stats.height * 0.35
 	swimming = world.is_in_water(global_position + Vector3(0, probe, 0))
@@ -330,10 +399,6 @@ func _weapons(delta: float) -> void:
 		for i in 4:
 			if i < n and input.just("w%d" % (i + 1)):
 				weapon_index = i
-	if carrying and not dead and input.just("melee") and fire_cooldown <= 0.0:
-		fire_cooldown = 1.2
-		_body_check()
-		return
 	if can_fire() and input.just("melee") and fire_cooldown <= 0.0:
 		var mw := melee_weapon()
 		if not mw.is_empty():
@@ -366,6 +431,7 @@ func melee_weapon() -> Dictionary:
 
 
 func _melee(w: Dictionary) -> void:
+	_melee_anim = 1.0
 	Sfx.play("swing", 1.3 - capsule.radius * 0.6, -6.0)
 	var xf := camera_transform()
 	var excludes: Array[RID] = [get_rid()]
@@ -377,28 +443,17 @@ func _melee(w: Dictionary) -> void:
 		var q := PhysicsRayQueryParameters3D.create(xf.origin, xf.origin + dir * (float(w.range) + capsule.radius), 3, excludes)
 		var hit := get_world_3d().direct_space_state.intersect_ray(q)
 		if hit and hit.collider is Player and hit.collider.team != team:
-			hit.collider.take_damage(w.damage, self)
+			var victim: Player = hit.collider
+			victim.take_damage(w.damage, self)
+			# A carrier's melee also shoves, to clear a path home.
+			if carrying:
+				victim.knock_back(Basis(Vector3.UP, yaw) * Vector3.FORWARD * 14.0 + Vector3.UP * 4.0)
 			Sfx.play("bonk", 1.0, -4.0)
 			return
 
 
-# Present carriers can shoulder-barge: a short lunge that shoves enemies back without dropping the present.
-func _body_check() -> void:
-	var fwd := Basis(Vector3.UP, yaw) * Vector3.FORWARD
-	velocity += fwd * 7.0
-	Sfx.play("swing", 0.8, -6.0)
-	var origin := center()
-	var excludes: Array[RID] = [get_rid()]
-	for a in [0.0, -0.4, 0.4]:
-		var dir := Basis(Vector3.UP, a) * fwd
-		var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * (capsule.radius + 1.6), 3, excludes)
-		var hit := get_world_3d().direct_space_state.intersect_ray(q)
-		if hit and hit.collider is Player and hit.collider.team != team:
-			var victim: Player = hit.collider
-			victim.take_damage(Characters.body_check_damage(stats), self)
-			victim.knock_back(fwd * 14.0 + Vector3.UP * 4.0)
-			Sfx.play("bonk", 0.8, -3.0)
-			return
+func scoped() -> bool:
+	return zooming and zoom_level >= Characters.SCOPE_ZOOM * 0.9
 
 
 func knock_back(v: Vector3) -> void:
@@ -429,10 +484,12 @@ func _shoot(w: Dictionary) -> void:
 	if w.get("melee", false):
 		_melee(w)
 		return
+	_recoil = 1.0
 	var snd := "heal" if w.get("heal", false) else ("throw" if w.projectile else "shoot")
 	Sfx.play(snd, 1.25 - capsule.radius * 0.6, -13.0)
+	var spread: float = w.spread * (0.35 if zooming else 1.0)
 	for i in int(w.pellets):
-		var dir := _spread(fwd, xf.basis, w.spread)
+		var dir := _spread(fwd, xf.basis, spread)
 		if w.projectile:
 			game_match.spawn_projectile(self, origin + dir * 0.7 - xf.basis.y * 0.15, dir * float(w.speed), w)
 		else:
@@ -478,10 +535,121 @@ func _process(delta: float) -> void:
 		model.position.z = stats.height * 0.45 * _belly_t
 	if camera:
 		camera.global_transform = camera_transform()
-		var mask := 0xFFFFF
+		camera.fov = 80.0 / zoom_level
+		var mask := 0xFFFFF & ~ALL_VIEW_BITS
 		if not is_driver:
 			mask &= ~own_layer_bit()
+			mask |= view_layer_bit(slot)
 		camera.cull_mask = mask
+	_animate(delta)
+	_update_view_model(delta)
+
+
+func _held_id() -> String:
+	if dead or is_driver:
+		return ""
+	if _melee_anim > 0.0:
+		return _melee_id()
+	return weapons()[weapon_index]
+
+
+func _melee_id() -> String:
+	for id in weapons():
+		if Characters.WEAPONS[id].get("melee", false):
+			return id
+	return ""
+
+
+# Procedural limb swing: legs and the free arm swing with stride, the weapon arm follows aim.
+func _animate(delta: float) -> void:
+	if model == null:
+		return
+	_anim_t += delta
+	_melee_anim = maxf(0.0, _melee_anim - delta * 3.5)
+	_recoil = maxf(0.0, _recoil - delta * 8.0)
+	var hspeed := Vector2(velocity.x, velocity.z).length()
+	var grounded := is_on_floor() and not swimming and not belly
+	var moving := grounded and hspeed > 0.5 and not is_passenger
+	_walk_amp = move_toward(_walk_amp, clampf(hspeed / float(stats.speed), 0.0, 1.0) if moving else 0.0, delta * 5.0)
+	if moving:
+		_walk_phase += delta * (4.0 + hspeed * 1.1)
+	elif swimming:
+		_walk_phase += delta * 9.0
+	var swing := sin(_walk_phase)
+
+	var legs: Array = model.get_meta("legs")
+	var signs: Array = model.get_meta("leg_signs")
+	for i in legs.size():
+		var leg: Node3D = legs[i]
+		var a := swing * float(signs[i]) * 0.7 * _walk_amp
+		if is_passenger:
+			a = deg_to_rad(80)
+		elif swimming:
+			a = sin(_anim_t * 10.0 + float(signs[i]) * 1.5) * 0.35
+		elif gliding:
+			a = -0.6 * float(signs[i]) - 0.2
+		elif not grounded and not belly:
+			a = 0.35 * float(signs[i]) + 0.15
+		leg.rotation.x = a
+
+	var splay := deg_to_rad(float(model.get_meta("splay")))
+	var held := _held_id()
+	var arm_l: Node3D = (model.get_meta("arm_l") if model.has_meta("arm_l") else null)
+	var arm_r: Node3D = (model.get_meta("arm_r") if model.has_meta("arm_r") else null)
+	var carry_pose := carrying != null and not dead
+	var held_r := held != "" and not WeaponModels.BODY_MELEE.has(held)
+	if arm_l:
+		var al := -swing * 0.6 * _walk_amp
+		if carry_pose:
+			al = deg_to_rad(75)
+		elif swimming:
+			al = _walk_phase
+		arm_l.rotation = Vector3(al, 0, -splay * (0.4 if carry_pose else 1.0))
+	if arm_r:
+		var ar := swing * 0.6 * _walk_amp
+		var rz := splay
+		if carry_pose and not held_r:
+			ar = deg_to_rad(75)
+			rz = splay * 0.4
+		elif _melee_anim > 0.0:
+			# Wind up overhead, then chop down through the target.
+			ar = lerpf(deg_to_rad(40), deg_to_rad(170), _melee_anim * _melee_anim)
+			rz = splay * 0.3
+		elif held != "":
+			ar = PI * 0.5 + pitch * 0.8 - _recoil * 0.2
+			rz = splay * 0.15
+		elif swimming:
+			ar = _walk_phase + PI
+		arm_r.rotation = Vector3(ar, 0, rz)
+	for id in hand_models:
+		hand_models[id].visible = id == held
+
+	var bob := absf(swing) * 0.06 * _walk_amp
+	model.position.y += bob
+	var waddle := char_id == "penguin" or char_id == "snowman"
+	model.rotation.z = swing * (0.12 if waddle else 0.03) * _walk_amp
+	if _melee_anim > 0.0 and (char_id == "reindeer" or carrying):
+		model.rotation.x -= sin(_melee_anim * PI) * 0.35
+
+
+func _update_view_model(delta: float) -> void:
+	if view_root == null:
+		return
+	var held := _held_id()
+	view_root.visible = held != "" and camera != null and not swimming and not scoped()
+	if not view_root.visible:
+		return
+	for id in view_models:
+		view_models[id].visible = id == held
+	var bob := Vector3(sin(_walk_phase) * 0.012, -absf(cos(_walk_phase)) * 0.014, 0) * _walk_amp
+	var offset := Vector3(0.16, -0.15, -0.36) + bob + Vector3(0, 0, 0.035 * _recoil)
+	var rot := Vector3(0.12 * _recoil, 0, 0)
+	if _melee_anim > 0.0:
+		var t := 1.0 - _melee_anim
+		rot = Vector3(lerpf(0.9, -1.1, t), lerpf(0.4, -0.3, t), lerpf(-0.6, 0.3, t))
+		offset += Vector3(-0.06 * t, 0.07 * (1.0 - t), -0.03)
+	var xf := camera_transform() * Transform3D(Basis.from_euler(rot), offset)
+	view_root.global_transform = xf
 
 
 func heal(amount: float) -> void:

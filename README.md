@@ -20,7 +20,7 @@ C:\software\Godot_v4.7.2-stable_win64.exe --path C:\Projects\project-santa
 - 12 presents start under the Christmas tree in the middle of the frozen lake.
 - Grab one and carry it to your team's home (Red or Blue) to score it.
 - Presents at an enemy home can be raided and carried to yours.
-- Carrying a present stows your weapons and slows you a little. Drop it any time to fight back, or press melee to body-check (shoulder barge) a chaser: a little damage and a big shove, without letting go.
+- Carrying a present slows you a little, but you can still use every weapon. A carrier's melee also shoves the enemy back. Drop the present any time with the drop button.
 - If the carrier is splatted, the present drops. Anyone can pick it up; a team touching its own dropped present sends it home. Untouched drops go back where they came from after 15 s.
 - Most presents at home after 5 minutes wins. Both teams need at least one player to start.
 
@@ -38,11 +38,11 @@ C:\software\Godot_v4.7.2-stable_win64.exe --path C:\Projects\project-santa
 
 ## Respawning
 
-Splatted players respawn at home after 4 s with 3 s of spawn protection (they blink). Firing a weapon ends the protection early.
+Splatted players respawn at home after 4 s with 10 s of spawn protection (they blink). Firing a weapon ends the protection early.
 
 ## Ammo and weapon roles
 
-Every weapon has a role (long-range, splash, close spray, sidearm, healing...) and a small ammo pool, so you run dry and switch. Ammo refills while you stand in your home base, and fully on respawn. Firing an empty weapon switches to a loaded one. Every character also has an unlimited melee attack as a last resort (Sack Swing, Antler Butt, Candy Cane Bonk, Branch Slap, Flipper Slap), in the weapon list or on the quick-melee button. Close-range weapons (SMG, shotgun, pistols) lose damage with distance. The main menu's **Weapons & characters** page lists every stat; the numbers live in `scripts/characters.gd`.
+Every weapon has a role (long-range, splash, close spray, sidearm, healing...) and a small ammo pool, so you run dry and switch. Ammo refills while you stand in your home base, and fully on respawn. Firing an empty weapon switches to a loaded one. Every character also has an unlimited melee attack as a last resort (Sack Swing, Antler Butt, Candy Cane Bonk, Branch Slap, Flipper Slap), in the weapon list or on the quick-melee button. Close-range weapons (SMG, shotgun, pistols) lose damage with distance. Hold zoom to aim in: the Candy Cane Rifle (3x) and Toy Crossbow (3.5x) get a full sniper scope, while other guns get a light zoom (1.15x to 1.6x). Zooming slows you down, slows your aim and tightens spread. The main menu's **Weapons & characters** page lists every stat; the numbers live in `scripts/characters.gd`.
 
 ## Controls
 
@@ -54,6 +54,7 @@ Every weapon has a role (long-range, splash, close spray, sidearm, healing...) a
 | Jump | Space | H | A |
 | Switch weapon | Q / wheel / 1-4 | U | Y / LB |
 | Quick melee | V / middle click | N | R3 (click right stick) |
+| Zoom (hold) | Right click / C | M / Numpad 2 | LT |
 | Interact (sleigh) | E | O | X |
 | Drop present | G | Y | B |
 | Pause | Esc | Esc | Start |
@@ -73,7 +74,8 @@ Night-time snowfield with a frozen lake around a lit Christmas tree island. Thre
 - `scripts/match.gd`: split-screen setup, present rules, sleigh, scoring, pause.
 - `scripts/player.gd`: movement, swimming, ice, shooting, damage, respawn.
 - `scripts/world.gd`: the map, built in code.
-- `scripts/model_builder.gd`: placeholder character models from primitives.
+- `scripts/model_builder.gd`: low-poly character models from primitives, with joints for the walk animation.
+- `scripts/weapon_models.gd`: low-poly weapon props, held in hand and shown in first person.
 - `scripts/sfx.gd`: placeholder sound effects synthesised in code (no audio files yet).
 - `tests/smoke_test.tscn`: headless rules test. `tests/screenshot.tscn`: renders 4-player screenshots. `tests/perf_test.tscn`: frame-time check while firing.
 

@@ -43,7 +43,7 @@ func _run() -> void:
 	santa.global_position = Vector3(3.6, 0.3, 0)
 	await frames(5)
 	check(santa.carrying != null, "santa picks up a present at the tree")
-	check(not santa.can_fire(), "carrying disables weapons")
+	check(santa.can_fire(), "carriers can still use weapons")
 	santa.global_position = m.world.base_center(0) + Vector3(0, 0.1, 0)
 	await frames(5)
 	check(santa.carrying == null, "present captured at home base")
@@ -55,7 +55,7 @@ func _run() -> void:
 	check(santa.carrying != null, "santa grabs another present")
 	m.drop_carried(santa)
 	await frames(2)
-	check(santa.carrying == null and santa.can_fire(), "manual drop frees weapons")
+	check(santa.carrying == null, "manual drop releases the present")
 	await frames(70)
 	check(santa.carrying != null, "santa can regrab after cooldown")
 	m.drop_carried(santa)
@@ -152,7 +152,7 @@ func _run() -> void:
 	santa._melee(santa.melee_weapon())
 	check(snowman.hp < hp_m, "melee hits an adjacent enemy")
 
-	# Body-check while carrying.
+	# A carrier's melee shoves.
 	var gift: Present = m.presents[0]
 	gift.state = Present.State.CARRIED
 	gift.carrier = santa
@@ -161,8 +161,32 @@ func _run() -> void:
 	snowman.velocity = Vector3.ZERO
 	await frames(3)
 	var hp_b := snowman.hp
-	santa._body_check()
-	check(snowman.hp < hp_b and snowman.stagger > 0.0 and santa.carrying == gift, "body-check shoves enemy and keeps the present")
+	santa._melee(santa.melee_weapon())
+	check(snowman.hp < hp_b and snowman.stagger > 0.0 and santa.carrying == gift, "carrier melee shoves enemy and keeps the present")
+
+	santa.carrying = null
+	gift.carrier = null
+	santa.weapon_index = 0
+	santa.input.forced["zoom"] = true
+	await frames(30)
+	check(santa.scoped() and is_equal_approx(santa.camera.fov, 80.0 / 3.0), "rifle zoom gives a sniper scope")
+	santa.weapon_index = 1
+	await frames(30)
+	check(santa.zooming and not santa.scoped() and santa.zoom_level < 1.5, "coal lobber only zooms lightly")
+	santa.input.forced.erase("zoom")
+	await frames(30)
+	check(not santa.zooming and is_equal_approx(santa.zoom_level, 1.0), "releasing zoom restores the view")
+
+	santa.global_position = Vector3(-30, 0.3, 0)
+	santa.yaw = 0.0
+	santa.pitch = 0.0
+	await frames(2)
+	santa._shoot(Characters.WEAPONS["toy_crossbow"])
+	var arrow: Projectile = null
+	for n in m.arena.get_children():
+		if n is Projectile and n.weapon.get("shape", "") == "arrow":
+			arrow = n
+	check(arrow != null and arrow.velocity.length() < 60.0 and (-arrow.global_basis.z).dot(arrow.velocity.normalized()) > 0.99, "crossbow fires a slower arrow that points where it flies")
 
 	m.time_left = 0.01
 	await frames(3)

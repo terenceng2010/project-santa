@@ -80,6 +80,7 @@ func _build_viewports(configs: Array) -> void:
 		var sv: SubViewport = container.get_child(0)
 		var cam := Camera3D.new()
 		cam.fov = 60.0
+		cam.cull_mask = 0xFFFFF & ~Player.ALL_VIEW_BITS
 		sv.add_child(cam)
 		cam.current = true
 		cam.look_at_from_position(Vector3(0, 62, 46), Vector3(0, 0, 4), Vector3.UP)

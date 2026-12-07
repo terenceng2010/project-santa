@@ -204,8 +204,8 @@ func _build_stats_page() -> Control:
 			if Characters.WEAPONS[wid].get("melee", false):
 				mw = Characters.WEAPONS[wid]
 		crow.append([c.name, str(int(c.hp)), "%.1f" % c.speed, "%.1f" % c.jump, "%.2fx" % c.swim,
-			"%.2f x %.1f m" % [c.radius * 2.0, c.height], "%s %d" % [mw.get("name", "-"), int(mw.get("damage", 0))], str(int(Characters.body_check_damage(c))), ", ".join(extras)])
-	v.add_child(_table(["Character", "HP", "Speed m/s", "Jump", "Swim", "Hitbox (w x h)", "Melee", "Body-check", "Special"], crow))
+			"%.2f x %.1f m" % [c.radius * 2.0, c.height], "%s %d" % [mw.get("name", "-"), int(mw.get("damage", 0))], ", ".join(extras)])
+	v.add_child(_table(["Character", "HP", "Speed m/s", "Jump", "Swim", "Hitbox (w x h)", "Melee", "Special"], crow))
 
 	v.add_child(_heading("Weapons"))
 	var wrow: Array = []
@@ -229,11 +229,13 @@ func _build_stats_page() -> Control:
 			reach = "weaker past %d m" % int(w.falloff[0])
 		var ammo_s := str(w.ammo) if w.has("ammo") else "unlimited"
 		var dmg := ("%d x %d" % [int(w.damage), int(w.pellets)]) if int(w.pellets) > 1 else str(int(w.damage))
-		wrow.append([w.name, w.get("role", ""), ", ".join(users), dmg, "%.1f/s" % rate, str(int(per_shot * rate)), kind, reach, ammo_s])
-	v.add_child(_table(["Weapon", "Role", "Used by", "Damage", "Fire rate", "DPS", "Type", "Range / speed", "Ammo"], wrow))
+		var z := Characters.zoom_of(id)
+		var zoom_s := "-" if z <= 1.0 else ("%.1fx%s" % [z, " scope" if z >= Characters.SCOPE_ZOOM else ""])
+		wrow.append([w.name, w.get("role", ""), ", ".join(users), dmg, "%.1f/s" % rate, str(int(per_shot * rate)), kind, reach, ammo_s, zoom_s])
+	v.add_child(_table(["Weapon", "Role", "Used by", "Damage", "Fire rate", "DPS", "Type", "Range / speed", "Ammo", "Zoom"], wrow))
 
 	var note := Label.new()
-	note.text = "Every weapon has a small ammo pool that refills while you stand in your home base, and fully on respawn. Firing an empty weapon switches to one that's loaded. Melee (quick-melee button) is always available; while carrying a present it becomes a body-check that shoves the enemy back. Tune numbers in scripts/characters.gd."
+	note.text = "Every weapon has a small ammo pool that refills while you stand in your home base, and fully on respawn. Firing an empty weapon switches to one that's loaded. Melee (quick-melee button) is always available; a present carrier's melee also shoves the enemy back. Hold the zoom button to zoom in: the rifle and crossbow get a sniper scope, other guns a lighter zoom. Zooming slows you down and tightens your aim. Tune numbers in scripts/characters.gd."
 	note.add_theme_color_override("font_color", Color(0.7, 0.8, 1))
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.custom_minimum_size.x = 1100

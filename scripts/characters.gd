@@ -7,7 +7,7 @@ const WEAPONS := {
 	"coal_lobber": {"name": "Coal Lobber", "role": "Arcing splash, breaks up groups", "damage": 55.0, "interval": 1.2, "spread": 0.0, "pellets": 1, "projectile": true, "speed": 26.0, "gravity": 14.0, "splash": 3.0, "size": 0.25, "ammo": 5, "color": Color(0.08, 0.08, 0.08)},
 	"jingle_smg": {"name": "Jingle Bell SMG", "role": "Close-range spray", "damage": 7.0, "interval": 0.09, "spread": 3.0, "pellets": 1, "projectile": false, "range": 40.0, "falloff": [10.0, 25.0, 0.35], "ammo": 50, "color": Color(1, 0.85, 0.2)},
 	"eggnog_beam": {"name": "Eggnog Beam", "role": "Heals teammates", "damage": 6.0, "interval": 0.1, "spread": 0.0, "pellets": 1, "projectile": false, "range": 15.0, "heal": true, "ammo": 60, "color": Color(1, 0.95, 0.75)},
-	"toy_crossbow": {"name": "Toy Crossbow", "role": "Sniper, slow to reload", "damage": 55.0, "interval": 1.3, "spread": 0.0, "pellets": 1, "projectile": false, "range": 150.0, "ammo": 6, "color": Color(0.4, 1, 0.4)},
+	"toy_crossbow": {"name": "Toy Crossbow", "role": "Sniper, arrows you have to lead", "damage": 55.0, "interval": 1.3, "spread": 0.0, "pellets": 1, "projectile": true, "speed": 55.0, "gravity": 4.0, "splash": 0.0, "size": 0.06, "shape": "arrow", "ammo": 6, "color": Color(0.4, 1, 0.4)},
 	"slingshot": {"name": "Slingshot", "role": "Mid-range arcing shots", "damage": 20.0, "interval": 0.45, "spread": 0.5, "pellets": 1, "projectile": true, "speed": 42.0, "gravity": 9.0, "splash": 0.0, "size": 0.12, "ammo": 15, "color": Color(0.6, 0.4, 0.2)},
 	"tack_pistol": {"name": "Tack Pistol", "role": "Backup sidearm", "damage": 10.0, "interval": 0.22, "spread": 1.2, "pellets": 1, "projectile": false, "range": 50.0, "falloff": [12.0, 30.0, 0.5], "ammo": 24, "color": Color(0.8, 0.8, 0.9)},
 	"snowball_gatling": {"name": "Snowball Gatling", "role": "Suppressing fire, drains fast", "damage": 7.0, "interval": 0.11, "spread": 3.5, "pellets": 1, "projectile": true, "speed": 40.0, "gravity": 6.0, "splash": 0.0, "size": 0.15, "ammo": 50, "color": Color(1, 1, 1)},
@@ -22,8 +22,17 @@ const WEAPONS := {
 }
 
 
-static func body_check_damage(c: Dictionary) -> float:
-	return 8.0 + float(c.radius) * 10.0
+# Magnification while holding the zoom button. At SCOPE_ZOOM and above the view switches to a scope.
+const ZOOM := {
+	"candy_cane_rifle": 3.0, "toy_crossbow": 3.5,
+	"ice_cube_pistol": 1.6, "slingshot": 1.5, "fish_flinger": 1.5, "tack_pistol": 1.4, "coal_lobber": 1.3,
+	"jingle_smg": 1.25, "eggnog_beam": 1.2, "snowball_gatling": 1.2, "icicle_shotgun": 1.15,
+}
+const SCOPE_ZOOM := 2.5
+
+
+static func zoom_of(id: String) -> float:
+	return ZOOM.get(id, 1.0)
 
 
 static func falloff_mult(w: Dictionary, dist: float) -> float:

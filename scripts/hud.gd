@@ -98,7 +98,7 @@ func _process(delta: float) -> void:
 	elif player.out_of_ammo() and player.can_fire():
 		center_label.text = "OUT OF AMMO\nRefill at your home base, or switch weapon"
 	elif player.carrying:
-		center_label.text = "CARRYING A PRESENT\nGet it home!  (%s: drop it, melee button: body-check)" % player.input.drop_key_name()
+		center_label.text = "CARRYING A PRESENT\nGet it home!  (%s: drop it)" % player.input.drop_key_name()
 	else:
 		center_label.text = ""
 
@@ -130,6 +130,9 @@ func _draw() -> void:
 	if player.dead or player.is_driver:
 		return
 	var c := size * 0.5
+	if player.scoped():
+		_draw_scope(c)
+		return
 	var col := Color(1, 1, 1, 0.9)
 	var g := 4.0
 	var l := 9.0
@@ -141,3 +144,37 @@ func _draw() -> void:
 		var hc := Color(1, 0.3, 0.2)
 		for s in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
 			draw_line(c + s * 7.0, c + s * 15.0, hc, 3.0)
+
+
+func _draw_scope(c: Vector2) -> void:
+	var r := minf(size.x, size.y) * 0.46
+	var dark := Color(0.02, 0.03, 0.06, 0.92)
+	draw_rect(Rect2(0, 0, c.x - r, size.y), dark)
+	draw_rect(Rect2(c.x + r, 0, size.x - c.x - r, size.y), dark)
+	# Fill the corners between the circle and its bounding square.
+	var pts := PackedVector2Array()
+	var n := 48
+	for i in n + 1:
+		var a := PI + PI * i / n
+		pts.append(c + Vector2(cos(a), sin(a)) * r)
+	pts.append(c + Vector2(r, -r))
+	pts.append(c + Vector2(-r, -r))
+	draw_colored_polygon(pts, dark)
+	pts = PackedVector2Array()
+	for i in n + 1:
+		var a := PI * i / n
+		pts.append(c + Vector2(cos(a), sin(a)) * r)
+	pts.append(c + Vector2(-r, r))
+	pts.append(c + Vector2(r, r))
+	draw_colored_polygon(pts, dark)
+	draw_rect(Rect2(c.x - r, 0, r * 2.0, c.y - r), dark)
+	draw_rect(Rect2(c.x - r, c.y + r, r * 2.0, size.y - c.y - r), dark)
+	draw_arc(c, r, 0, TAU, 64, Color(0, 0, 0), 4.0)
+	var col := Color(0.05, 0.05, 0.05, 0.85)
+	draw_line(c + Vector2(-r, 0), c + Vector2(-6, 0), col, 2.0)
+	draw_line(c + Vector2(6, 0), c + Vector2(r, 0), col, 2.0)
+	draw_line(c + Vector2(0, -r), c + Vector2(0, -6), col, 2.0)
+	draw_line(c + Vector2(0, 6), c + Vector2(0, r), col, 2.0)
+	draw_circle(c, 2.0, Color(1, 0.2, 0.2))
+	if player.hit_marker > 0.0:
+		draw_arc(c, 14.0, 0, TAU, 24, Color(1, 0.3, 0.2), 3.0)
