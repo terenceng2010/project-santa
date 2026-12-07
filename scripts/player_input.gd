@@ -1,4 +1,4 @@
-﻿class_name PlayerInput
+class_name PlayerInput
 extends RefCounted
 
 enum Kind { KB_LEFT, KB_RIGHT, PAD }
@@ -28,7 +28,7 @@ static func for_slot(slot: int, joy_id: int) -> PlayerInput:
 
 
 func poll() -> void:
-	for a in ["jump", "switch", "interact", "drop", "w1", "w2", "w3"]:
+	for a in ["jump", "switch", "interact", "drop", "melee", "w1", "w2", "w3", "w4", "left", "right", "up", "down", "confirm", "leave", "info"]:
 		var now := _held(a)
 		_edge[a] = now and not _prev.get(a, false)
 		_prev[a] = now
@@ -63,6 +63,9 @@ func _key(k: Key) -> bool:
 func _held(action: String) -> bool:
 	if forced.has(action):
 		return forced[action]
+	var menu := _menu_held(action)
+	if menu >= 0:
+		return menu == 1
 	match kind:
 		Kind.KB_LEFT:
 			match action:
@@ -73,12 +76,15 @@ func _held(action: String) -> bool:
 				"w1": return _key(KEY_1)
 				"w2": return _key(KEY_2)
 				"w3": return _key(KEY_3)
+				"w4": return _key(KEY_4)
+				"melee": return _key(KEY_V) or Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE)
 		Kind.KB_RIGHT:
 			match action:
 				"jump": return _key(KEY_H)
 				"switch": return _key(KEY_U)
 				"interact": return _key(KEY_O)
 				"drop": return _key(KEY_Y)
+				"melee": return _key(KEY_N) or _key(KEY_KP_1)
 		Kind.PAD:
 			if joy < 0:
 				return false
@@ -87,7 +93,61 @@ func _held(action: String) -> bool:
 				"switch": return Input.is_joy_button_pressed(joy, JOY_BUTTON_Y) or Input.is_joy_button_pressed(joy, JOY_BUTTON_LEFT_SHOULDER)
 				"interact": return Input.is_joy_button_pressed(joy, JOY_BUTTON_X)
 				"drop": return Input.is_joy_button_pressed(joy, JOY_BUTTON_B)
+				"melee": return Input.is_joy_button_pressed(joy, JOY_BUTTON_RIGHT_STICK)
 	return false
+
+
+# Character-select controls. Returns 1/0 for menu actions, -1 for anything else.
+func _menu_held(action: String) -> int:
+	if not action in ["left", "right", "up", "down", "confirm", "leave", "info"]:
+		return -1
+	match kind:
+		Kind.KB_LEFT:
+			match action:
+				"left": return int(_key(KEY_A))
+				"right": return int(_key(KEY_D))
+				"up": return int(_key(KEY_W))
+				"down": return int(_key(KEY_S))
+				"confirm": return int(_key(KEY_SPACE))
+				"leave": return int(_key(KEY_Q))
+				"info": return int(_key(KEY_E))
+		Kind.KB_RIGHT:
+			match action:
+				"left": return int(_key(KEY_J))
+				"right": return int(_key(KEY_L))
+				"up": return int(_key(KEY_I))
+				"down": return int(_key(KEY_K))
+				"confirm": return int(_key(KEY_H))
+				"leave": return int(_key(KEY_U))
+				"info": return int(_key(KEY_O))
+		Kind.PAD:
+			if joy < 0:
+				return 0
+			var lx := Input.get_joy_axis(joy, JOY_AXIS_LEFT_X)
+			var ly := Input.get_joy_axis(joy, JOY_AXIS_LEFT_Y)
+			match action:
+				"left": return int(lx < -0.6 or Input.is_joy_button_pressed(joy, JOY_BUTTON_DPAD_LEFT))
+				"right": return int(lx > 0.6 or Input.is_joy_button_pressed(joy, JOY_BUTTON_DPAD_RIGHT))
+				"up": return int(ly < -0.6 or Input.is_joy_button_pressed(joy, JOY_BUTTON_DPAD_UP))
+				"down": return int(ly > 0.6 or Input.is_joy_button_pressed(joy, JOY_BUTTON_DPAD_DOWN))
+				"confirm": return int(Input.is_joy_button_pressed(joy, JOY_BUTTON_A) or Input.is_joy_button_pressed(joy, JOY_BUTTON_START))
+				"leave": return int(Input.is_joy_button_pressed(joy, JOY_BUTTON_B))
+				"info": return int(Input.is_joy_button_pressed(joy, JOY_BUTTON_Y))
+	return 0
+
+
+func info_key_name() -> String:
+	match kind:
+		Kind.KB_LEFT: return "E"
+		Kind.KB_RIGHT: return "O"
+		_: return "Y"
+
+
+func confirm_key_name() -> String:
+	match kind:
+		Kind.KB_LEFT: return "Space"
+		Kind.KB_RIGHT: return "H"
+		_: return "A"
 
 
 func fire() -> bool:

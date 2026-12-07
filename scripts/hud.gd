@@ -1,4 +1,4 @@
-﻿class_name Hud
+class_name Hud
 extends Control
 
 var player: Player
@@ -98,7 +98,7 @@ func _process(delta: float) -> void:
 	elif player.out_of_ammo() and player.can_fire():
 		center_label.text = "OUT OF AMMO\nRefill at your home base, or switch weapon"
 	elif player.carrying:
-		center_label.text = "CARRYING A PRESENT\nGet it home!  (%s: drop it)" % player.input.drop_key_name()
+		center_label.text = "CARRYING A PRESENT\nGet it home!  (%s: drop it, melee button: body-check)" % player.input.drop_key_name()
 	else:
 		center_label.text = ""
 

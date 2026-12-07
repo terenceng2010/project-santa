@@ -1,4 +1,4 @@
-﻿extends Node
+extends Node
 
 # Placeholder sound effects synthesised at startup, so there are no audio files yet.
 
@@ -35,6 +35,8 @@ func _ready() -> void:
 	_streams["step_ice"] = _make(0.08, func(t, _i): return (sin(TAU * 1100.0 * t) * 0.3 + _noise() * 0.3) * _env(t, 0.08, 45.0) * 0.35, 0.35, 0.15)
 	_streams["empty"] = _make(0.06, func(t, _i): return sin(TAU * 600.0 * t) * _env(t, 0.06, 50.0), 0.5, 0.15)
 	_streams["glide"] = _make(0.8, func(t, _i): return _noise() * sin(t * PI / 0.8) * 0.3 + _bell(t, [1568.0, 2093.0], 0.25) * 0.5, 0.3, 0.25)
+	_streams["swing"] = _make(0.22, func(t, _i): return _noise() * sin(t * PI / 0.22), 0.12, 0.3)
+	_streams["bonk"] = _make(0.18, func(t, _i): return (sin(TAU * (240.0 - t * 400.0) * t) + _noise() * 0.3) * _env(t, 0.18, 18.0), 0.4, 0.4)
 	_streams["jingle"] = _make(1.0, func(t, _i): return _bell(t, [1319.0, 1319.0, 1319.0, 1568.0, 1047.0], 0.09) * 0.5, 0.5)
 	_streams["start"] = _make(1.2, func(t, _i): return _bell(t, [659.0, 659.0, 659.0, 523.0, 784.0], 0.15) * 0.6, 0.5)
 

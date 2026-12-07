@@ -1,4 +1,4 @@
-﻿class_name Player
+class_name Player
 extends CharacterBody3D
 
 const GRAVITY := 20.0
@@ -36,6 +36,7 @@ var _stroke_t := 0.0
 var _step_t := 0.0
 var gliding := false
 var protection := 0.0
+var stagger := 0.0
 var _glide_snd := 0.0
 var ammo := {}
 var _empty_click := 0.0
@@ -164,6 +165,7 @@ func _physics_process(delta: float) -> void:
 	hit_marker = maxf(0.0, hit_marker - delta)
 	regrab_cooldown = maxf(0.0, regrab_cooldown - delta)
 	protection = maxf(0.0, protection - delta)
+	stagger = maxf(0.0, stagger - delta)
 	if game_match.match_over:
 		return
 	if dead:
@@ -251,6 +253,8 @@ func _move(delta: float) -> void:
 				accel = 10.0
 			else:
 				accel = 4.0
+		if stagger > 0.0:
+			accel *= 0.1
 		var target := dir * speed
 		var h := Vector3(velocity.x, 0, velocity.z).move_toward(target, accel * delta)
 		velocity.x = h.x
@@ -323,15 +327,27 @@ func _weapons(delta: float) -> void:
 	if n > 1:
 		if input.just("switch") or input.wheel_switch():
 			weapon_index = (weapon_index + 1) % n
-		for i in 3:
+		for i in 4:
 			if i < n and input.just("w%d" % (i + 1)):
 				weapon_index = i
+	if carrying and not dead and input.just("melee") and fire_cooldown <= 0.0:
+		fire_cooldown = 1.2
+		_body_check()
+		return
+	if can_fire() and input.just("melee") and fire_cooldown <= 0.0:
+		var mw := melee_weapon()
+		if not mw.is_empty():
+			fire_cooldown = mw.interval
+			protection = 0.0
+			_melee(mw)
+			return
 	if can_fire() and input.fire() and fire_cooldown <= 0.0:
 		var w := current_weapon()
 		if out_of_ammo():
 			if _empty_click <= 0.0:
 				Sfx.play("empty", 1.0, -10.0)
 				_empty_click = 0.4
+				_switch_to_loaded()
 			return
 		var id: String = weapons()[weapon_index]
 		if ammo.has(id):
@@ -342,6 +358,67 @@ func _weapons(delta: float) -> void:
 		_shoot(w)
 
 
+func melee_weapon() -> Dictionary:
+	for id in weapons():
+		if Characters.WEAPONS[id].get("melee", false):
+			return Characters.WEAPONS[id]
+	return {}
+
+
+func _melee(w: Dictionary) -> void:
+	Sfx.play("swing", 1.3 - capsule.radius * 0.6, -6.0)
+	var xf := camera_transform()
+	var excludes: Array[RID] = [get_rid()]
+	if sleigh_partner:
+		excludes.append(sleigh_partner.get_rid())
+	# A small fan of short rays so melee doesn't need pixel-perfect aim.
+	for a in [0.0, -0.3, 0.3, -0.6, 0.6]:
+		var dir := (Basis(Vector3.UP, a) * -xf.basis.z).normalized()
+		var q := PhysicsRayQueryParameters3D.create(xf.origin, xf.origin + dir * (float(w.range) + capsule.radius), 3, excludes)
+		var hit := get_world_3d().direct_space_state.intersect_ray(q)
+		if hit and hit.collider is Player and hit.collider.team != team:
+			hit.collider.take_damage(w.damage, self)
+			Sfx.play("bonk", 1.0, -4.0)
+			return
+
+
+# Present carriers can shoulder-barge: a short lunge that shoves enemies back without dropping the present.
+func _body_check() -> void:
+	var fwd := Basis(Vector3.UP, yaw) * Vector3.FORWARD
+	velocity += fwd * 7.0
+	Sfx.play("swing", 0.8, -6.0)
+	var origin := center()
+	var excludes: Array[RID] = [get_rid()]
+	for a in [0.0, -0.4, 0.4]:
+		var dir := Basis(Vector3.UP, a) * fwd
+		var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * (capsule.radius + 1.6), 3, excludes)
+		var hit := get_world_3d().direct_space_state.intersect_ray(q)
+		if hit and hit.collider is Player and hit.collider.team != team:
+			var victim: Player = hit.collider
+			victim.take_damage(Characters.body_check_damage(stats), self)
+			victim.knock_back(fwd * 14.0 + Vector3.UP * 4.0)
+			Sfx.play("bonk", 0.8, -3.0)
+			return
+
+
+func knock_back(v: Vector3) -> void:
+	if dead or is_passenger or protection > 0.0:
+		return
+	velocity = v
+	stagger = 0.4
+
+
+func _switch_to_loaded() -> void:
+	var n := weapons().size()
+	for k in range(1, n):
+		var i := (weapon_index + k) % n
+		var id: String = weapons()[i]
+		if not ammo.has(id) or ammo[id] >= 1.0:
+			weapon_index = i
+			fire_cooldown = 0.3
+			return
+
+
 func _shoot(w: Dictionary) -> void:
 	var xf := camera_transform()
 	var origin := xf.origin
@@ -349,6 +426,9 @@ func _shoot(w: Dictionary) -> void:
 	var excludes: Array[RID] = [get_rid()]
 	if sleigh_partner:
 		excludes.append(sleigh_partner.get_rid())
+	if w.get("melee", false):
+		_melee(w)
+		return
 	var snd := "heal" if w.get("heal", false) else ("throw" if w.projectile else "shoot")
 	Sfx.play(snd, 1.25 - capsule.radius * 0.6, -13.0)
 	for i in int(w.pellets):
@@ -368,7 +448,7 @@ func _shoot(w: Dictionary) -> void:
 							c.heal(w.damage)
 							hit_marker = 0.1
 					elif c.team != team:
-						c.take_damage(w.damage, self)
+						c.take_damage(w.damage * Characters.falloff_mult(w, origin.distance_to(to)), self)
 			game_match.spawn_tracer(origin + xf.basis.x * 0.2 - xf.basis.y * 0.2, to, w.color)
 
 

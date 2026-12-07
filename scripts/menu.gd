@@ -1,8 +1,8 @@
-﻿extends Control
+extends Control
 
-const CONTROLS := """Keyboard left:  WASD move, mouse look, left click / F fire, Space jump, Q / wheel / 1-3 weapon, E interact, G drop present
-Keyboard right: IJKL move, arrow keys look, Enter / Numpad 0 / slash fire, H jump, U weapon, O interact, Y drop present
-Gamepad:        left stick move, right stick look, RT / RB fire, A jump, Y / LB weapon, X interact, B drop present, Start pause
+const CONTROLS := """Keyboard left:  WASD move, mouse look, left click / F fire, Space jump, Q / wheel / 1-4 weapon, V / middle click melee, E interact, G drop present
+Keyboard right: IJKL move, arrow keys look, Enter / Numpad 0 / slash fire, H jump, U weapon, N melee, O interact, Y drop present
+Gamepad:        left stick move, right stick look, RT / RB fire, A jump, Y / LB weapon, R3 melee, X interact, B drop present, Start pause
 Esc pauses. Santa + Reindeer on the same team: stand close and press interact to form the sleigh."""
 
 var rows: Array = []
@@ -28,7 +28,7 @@ func _ready() -> void:
 	margin.add_child(v)
 
 	var title := Label.new()
-	title.text = "PROJECT SANTA - Present Heist"
+	title.text = "PROJECT SANTA - Debug setup"
 	title.add_theme_font_size_override("font_size", 48)
 	title.add_theme_color_override("font_color", Color(1, 0.85, 0.4))
 	v.add_child(title)
@@ -89,6 +89,11 @@ func _ready() -> void:
 	stats_btn.add_theme_font_size_override("font_size", 22)
 	stats_btn.pressed.connect(func(): stats_page.visible = true)
 	buttons.add_child(stats_btn)
+	var lobby_btn := Button.new()
+	lobby_btn.text = "  Back to character select  "
+	lobby_btn.add_theme_font_size_override("font_size", 22)
+	lobby_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/lobby.tscn"))
+	buttons.add_child(lobby_btn)
 	status_label = Label.new()
 	status_label.add_theme_color_override("font_color", Color(1, 0.6, 0.5))
 	v.add_child(status_label)
@@ -155,6 +160,7 @@ func _start() -> void:
 	if teams.size() < 2:
 		status_label.text = "Both teams need at least one player."
 		return
+	Game.menu_scene = "res://scenes/menu.tscn"
 	Game.start_match(configs)
 
 
@@ -193,9 +199,13 @@ func _build_stats_page() -> Control:
 			extras.append("glides (hold jump in air)")
 		if c.get("ice_slide", false):
 			extras.append("belly-slides on ice")
+		var mw: Dictionary = {}
+		for wid in c.weapons:
+			if Characters.WEAPONS[wid].get("melee", false):
+				mw = Characters.WEAPONS[wid]
 		crow.append([c.name, str(int(c.hp)), "%.1f" % c.speed, "%.1f" % c.jump, "%.2fx" % c.swim,
-			"%.2f x %.1f m" % [c.radius * 2.0, c.height], ", ".join(extras)])
-	v.add_child(_table(["Character", "HP", "Speed m/s", "Jump", "Swim", "Hitbox (w x h)", "Special"], crow))
+			"%.2f x %.1f m" % [c.radius * 2.0, c.height], "%s %d" % [mw.get("name", "-"), int(mw.get("damage", 0))], str(int(Characters.body_check_damage(c))), ", ".join(extras)])
+	v.add_child(_table(["Character", "HP", "Speed m/s", "Jump", "Swim", "Hitbox (w x h)", "Melee", "Body-check", "Special"], crow))
 
 	v.add_child(_heading("Weapons"))
 	var wrow: Array = []
@@ -208,19 +218,25 @@ func _build_stats_page() -> Control:
 		var rate := 1.0 / float(w.interval)
 		var per_shot := float(w.damage) * int(w.pellets)
 		var kind := "Projectile" if w.projectile else "Hitscan"
+		if w.get("melee", false):
+			kind = "Melee"
 		if w.get("splash", 0.0) > 0.0:
 			kind += ", splash %.1f m" % w.splash
 		if w.get("heal", false):
 			kind += ", heals team"
 		var reach := ("%d m" % int(w.range)) if w.has("range") else ("%d m/s" % int(w.speed))
+		if w.has("falloff"):
+			reach = "weaker past %d m" % int(w.falloff[0])
 		var ammo_s := str(w.ammo) if w.has("ammo") else "unlimited"
 		var dmg := ("%d x %d" % [int(w.damage), int(w.pellets)]) if int(w.pellets) > 1 else str(int(w.damage))
-		wrow.append([w.name, ", ".join(users), dmg, "%.1f/s" % rate, str(int(per_shot * rate)), kind, reach, ammo_s])
-	v.add_child(_table(["Weapon", "Used by", "Damage", "Fire rate", "DPS", "Type", "Range / speed", "Ammo"], wrow))
+		wrow.append([w.name, w.get("role", ""), ", ".join(users), dmg, "%.1f/s" % rate, str(int(per_shot * rate)), kind, reach, ammo_s])
+	v.add_child(_table(["Weapon", "Role", "Used by", "Damage", "Fire rate", "DPS", "Type", "Range / speed", "Ammo"], wrow))
 
 	var note := Label.new()
-	note.text = "Projectile ammo refills while you stand in your home base, and fully on respawn. First-cut numbers: tune them in scripts/characters.gd."
+	note.text = "Every weapon has a small ammo pool that refills while you stand in your home base, and fully on respawn. Firing an empty weapon switches to one that's loaded. Melee (quick-melee button) is always available; while carrying a present it becomes a body-check that shoves the enemy back. Tune numbers in scripts/characters.gd."
 	note.add_theme_color_override("font_color", Color(0.7, 0.8, 1))
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.custom_minimum_size.x = 1100
 	v.add_child(note)
 	return page
 

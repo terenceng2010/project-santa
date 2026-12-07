@@ -1,4 +1,4 @@
-﻿extends Node
+extends Node
 
 const MATCH_SECONDS := 300.0
 const CENTER_PRESENTS := 12
@@ -13,6 +13,9 @@ const DEVICE_NAMES: Array[String] = [
 
 # Each entry: {slot:int, team:int, character:String, joy:int}
 var player_configs: Array = []
+# Character-select choices kept between matches: slot -> {joined, team, character}.
+var lobby_state := {}
+var menu_scene := "res://scenes/lobby.tscn"
 var mouse_delta := Vector2.ZERO
 var wheel_steps := 0
 
@@ -25,7 +28,7 @@ func start_match(configs: Array) -> void:
 func back_to_menu() -> void:
 	get_tree().paused = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-	get_tree().change_scene_to_file("res://scenes/menu.tscn")
+	get_tree().change_scene_to_file(menu_scene)
 
 
 func _input(event: InputEvent) -> void:

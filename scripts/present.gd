@@ -1,4 +1,4 @@
-﻿class_name Present
+class_name Present
 extends Node3D
 
 enum State { HOME, CARRIED, DROPPED }

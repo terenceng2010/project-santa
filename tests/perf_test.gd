@@ -1,4 +1,4 @@
-﻿extends Node
+extends Node
 
 # Windowed frame-time check while Santa fires: godot --path . res://tests/perf_test.tscn
 

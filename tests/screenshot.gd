@@ -1,4 +1,4 @@
-﻿extends Node
+extends Node
 
 # Renders a 4-player match for a few seconds and saves a screenshot: godot --path . res://tests/screenshot.tscn
 

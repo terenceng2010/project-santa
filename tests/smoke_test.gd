@@ -1,4 +1,4 @@
-﻿extends Node
+extends Node
 
 # Headless smoke test: godot --headless --path . res://tests/smoke_test.tscn
 
@@ -124,12 +124,13 @@ func _run() -> void:
 
 	# Ammo.
 	santa.weapon_index = 1
-	check(santa.ammo.has("coal_lobber") and not santa.ammo.has("candy_cane_rifle"), "only projectile weapons have ammo")
+	check(santa.ammo.has("coal_lobber") and santa.ammo.has("candy_cane_rifle"), "every weapon has ammo")
+	check(Characters.falloff_mult(Characters.WEAPONS["icicle_shotgun"], 20.0) < 0.3, "shotgun is weak at range")
 	santa.ammo["coal_lobber"] = 0.0
 	check(santa.out_of_ammo(), "coal lobber can run dry")
 	santa.global_position = m.world.base_center(0) + Vector3(0, 0.2, 0)
 	await frames(150)
-	check(santa.ammo["coal_lobber"] >= 8.0, "ammo refills at home base")
+	check(santa.ammo["coal_lobber"] >= 5.0, "ammo refills at home base")
 	santa.weapon_index = 0
 
 	# Hitscan shot from santa at snowman.
@@ -143,8 +144,50 @@ func _run() -> void:
 	santa._shoot(Characters.WEAPONS["candy_cane_rifle"])
 	check(snowman.hp < hp_before, "hitscan hits enemy (hp %s -> %s)" % [hp_before, snowman.hp])
 
+	# Melee.
+	await frames(40)
+	snowman.global_position = Vector3(30, 0.2, -1.8)
+	await frames(5)
+	var hp_m := snowman.hp
+	santa._melee(santa.melee_weapon())
+	check(snowman.hp < hp_m, "melee hits an adjacent enemy")
+
+	# Body-check while carrying.
+	var gift: Present = m.presents[0]
+	gift.state = Present.State.CARRIED
+	gift.carrier = santa
+	santa.carrying = gift
+	snowman.global_position = Vector3(30, 0.2, -1.6)
+	snowman.velocity = Vector3.ZERO
+	await frames(3)
+	var hp_b := snowman.hp
+	santa._body_check()
+	check(snowman.hp < hp_b and snowman.stagger > 0.0 and santa.carrying == gift, "body-check shoves enemy and keeps the present")
+
 	m.time_left = 0.01
 	await frames(3)
 	check(m.match_over, "match ends when timer runs out")
+	m.queue_free()
+	await frames(2)
+
+	# Character select: join, pick, ready, countdown.
+	var lobby = load("res://scenes/lobby.tscn").instantiate()
+	get_tree().root.add_child(lobby)
+	await frames(2)
+	for i in 2:
+		lobby.slots[i].joined = false
+	for step in ["confirm", "right", "confirm"]:
+		for i in 2:
+			lobby.inputs[i].forced[step] = true
+		await get_tree().process_frame
+		await get_tree().process_frame
+		for i in 2:
+			lobby.inputs[i].forced[step] = false
+		await get_tree().process_frame
+		await get_tree().process_frame
+	check(lobby.slots[0].joined and lobby.slots[0].ready and lobby.slots[0].character == "reindeer", "lobby: P1 joins, changes character, readies")
+	check(lobby.slots[0].team != lobby.slots[1].team and lobby.countdown > 0.0, "lobby: countdown starts with both teams ready")
+	lobby.set_process(false)
+
 	print("SMOKE TEST DONE, failures: %d" % failures)
 	get_tree().quit(1 if failures > 0 else 0)

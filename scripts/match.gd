@@ -1,4 +1,4 @@
-﻿extends Node
+extends Node
 
 const PICKUP_RADIUS := 1.8
 const CAPTURE_RADIUS := 5.0

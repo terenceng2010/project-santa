@@ -1,4 +1,4 @@
-﻿class_name World
+class_name World
 extends Node3D
 
 const HALF := 50.0
