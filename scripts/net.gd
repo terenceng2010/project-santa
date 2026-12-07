@@ -9,7 +9,6 @@ signal connection_lost
 
 const WS_PORT := 8910
 const HTTP_PORT := 8080
-const MAX_PLAYERS := 8
 const SNAPSHOT_RATE := 30.0
 const RECONNECT_INTERVAL := 2.0
 const RECONNECT_GIVE_UP := 180.0
@@ -32,6 +31,7 @@ var my_slot := -1
 var host_address := ""
 var status_text := ""
 var web_server: WebServer
+var ws_port := WS_PORT
 # Client: identifies this phone across reconnects, so the host can hand back its player.
 var token := ""
 var _ever_connected := false
@@ -68,9 +68,9 @@ func host() -> void:
 	if role == Role.HOST:
 		return
 	peer = _new_peer()
-	var err := peer.create_server(WS_PORT)
+	var err := peer.create_server(ws_port)
 	if err != OK:
-		status_text = "Couldn't open port %d for phones (error %d)" % [WS_PORT, err]
+		status_text = "Couldn't open port %d for phones (error %d)" % [ws_port, err]
 		push_warning(status_text)
 		return
 	multiplayer.multiplayer_peer = peer
@@ -80,7 +80,8 @@ func host() -> void:
 		multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	web_server = WebServer.new()
 	add_child(web_server)
-	web_server.start(HTTP_PORT)
+	if ws_port == WS_PORT:
+		web_server.start(HTTP_PORT)
 
 
 func join(address: String) -> void:
@@ -88,7 +89,7 @@ func join(address: String) -> void:
 		token = _make_token()
 	host_address = address
 	peer = _new_peer()
-	var url := address if address.begins_with("ws") else "ws://%s:%d" % [address, WS_PORT]
+	var url := address if address.begins_with("ws") else "ws://%s:%d" % [address, ws_port]
 	var err := peer.create_client(url)
 	if err != OK:
 		status_text = "Couldn't connect to %s" % url
@@ -114,6 +115,11 @@ func _make_token() -> String:
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	# Tests pass --ws-port so they can run beside a real game on the default port.
+	var args := OS.get_cmdline_user_args()
+	var i := args.find("--ws-port")
+	if i >= 0 and i + 1 < args.size():
+		ws_port = args[i + 1].to_int()
 
 
 func reconnecting() -> bool:
@@ -206,9 +212,6 @@ func peer_count() -> int:
 
 
 func _on_peer_connected(id: int) -> void:
-	if remote_players.size() >= MAX_PLAYERS - 1:
-		peer.disconnect_peer(id)
-		return
 	remote_players[id] = {"name": "Phone %d" % (remote_players.size() + 1), "team": remote_players.size() % 2, "character": "santa", "ready": false}
 	var inp := PlayerInput.new()
 	inp.kind = PlayerInput.Kind.NET

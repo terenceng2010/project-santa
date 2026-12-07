@@ -107,6 +107,7 @@ func _build_viewports(configs: Array) -> void:
 		cam.current = true
 
 		var p := Player.new()
+		p.view_index = c.slot
 		p.setup(c.slot, c.team, c.character, PlayerInput.for_slot(c.slot, c.joy), self, world)
 		p.camera = cam
 		arena.add_child(p)
@@ -204,6 +205,8 @@ func _build_client_view(configs: Array) -> void:
 		if not mine:
 			inp = PlayerInput.new()
 			inp.kind = PlayerInput.Kind.NET
+		else:
+			p.view_index = 0
 		p.setup(c.slot, c.team, c.character, inp, self, world)
 		p.puppet = true
 		p.collision_layer = 0

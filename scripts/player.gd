@@ -9,6 +9,8 @@ const PICKUP_SPEED_MULT := 0.85
 const SPAWN_PROTECTION := 10.0
 
 var slot := 0
+# Which on-screen view on this machine shows this player, or -1 if none. Set before setup().
+var view_index := -1
 var team := 0
 var char_id := "santa"
 var stats: Dictionary
@@ -114,12 +116,17 @@ func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_mat
 	_build_view_models()
 
 
-# Layer bits: 0 world, 1-8 each player's body (hidden from their own camera), 9-16 each player's first-person props.
-static func view_layer_bit(p_slot: int) -> int:
-	return 1 << (p_slot + 9)
+# Layer bits: 0 world, 1-8 bodies of players with a view on this machine (hidden from their own camera),
+# 9-16 their first-person props, 17 every other body, 18 first-person props nobody here sees.
+# Only on-screen players need their own bits, so the player count isn't limited by Godot's 20 layers.
+const MAX_VIEWS := 8
+const OTHER_BODY_BIT := 1 << 17
+const UNSEEN_VIEW_BIT := 1 << 18
+const ALL_VIEW_BITS := (0xFF << 9) | UNSEEN_VIEW_BIT
 
 
-const ALL_VIEW_BITS := 0xFF << 9
+func view_layer_bit() -> int:
+	return 1 << (view_index + 9) if view_index >= 0 and view_index < MAX_VIEWS else UNSEEN_VIEW_BIT
 
 
 func _build_weapon_models() -> void:
@@ -156,7 +163,7 @@ func _build_view_models() -> void:
 		m.scale = Vector3.ONE * 0.42
 		view_root.add_child(m)
 		view_models[id] = m
-	ModelBuilder.set_layers(view_root, view_layer_bit(slot))
+	ModelBuilder.set_layers(view_root, view_layer_bit())
 	_no_shadows(view_root)
 
 
@@ -168,7 +175,7 @@ func _no_shadows(n: Node) -> void:
 
 
 func own_layer_bit() -> int:
-	return 1 << (slot + 1)
+	return 1 << (view_index + 1) if view_index >= 0 and view_index < MAX_VIEWS else OTHER_BODY_BIT
 
 
 func weapons() -> Array:
@@ -560,7 +567,7 @@ func _process(delta: float) -> void:
 		var mask := 0xFFFFF & ~ALL_VIEW_BITS
 		if not is_driver:
 			mask &= ~own_layer_bit()
-			mask |= view_layer_bit(slot)
+			mask |= view_layer_bit()
 		camera.cull_mask = mask
 	_animate(delta)
 	_update_view_model(delta)

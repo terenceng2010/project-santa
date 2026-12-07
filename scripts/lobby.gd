@@ -406,9 +406,11 @@ func _start() -> void:
 	for sl in [4, 5, 6, 7, 0, 1, 2, 3]:
 		if not used.has(sl):
 			free.append(sl)
+	var next_slot := 8
 	for id in Net.remote_players:
 		if free.is_empty():
-			break
+			free.append(next_slot)
+			next_slot += 1
 		var p: Dictionary = Net.remote_players[id]
 		configs.append({"slot": free.pop_front(), "team": p.team, "character": p.character, "joy": -1, "peer": id})
 	set_process(false)

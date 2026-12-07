@@ -18,6 +18,7 @@ Not started. Written down on 2026-12-07 to revisit later.
 ## Reducing friction for friends
 - QR code on the TV lobby so nobody types the address.
 - Auto-rejoin after a phone locks or drops (done 2026-12-07).
+- No player cap: any number of phones can join (done 2026-12-07).
 - Quick join: one tap gives a random character on the smaller team.
 - Drop-in mid-match instead of waiting for the next round.
 - A first-time controls overlay on phones that fades after a few seconds.

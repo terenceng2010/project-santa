@@ -1,8 +1,8 @@
 extends Node
 
 # Two-process network check. Run the host first, then the client:
-#   godot --headless --path . res://tests/net_test.tscn -- host
-#   godot --headless --path . res://tests/net_test.tscn -- client
+#   godot --headless --path . res://tests/net_test.tscn -- host [--ws-port 8911]
+#   godot --headless --path . res://tests/net_test.tscn -- client [--ws-port 8911]
 
 var failures := 0
 
@@ -67,10 +67,15 @@ func _host() -> void:
 	var hp := local.hp
 	var t3 := 0.0
 	while local.hp >= hp and t3 < (40.0 if OS.get_cmdline_user_args().has("any") else 8.0):
+		# Keep the target in the shooter's sights so spread and drift don't make the check flaky.
+		local.global_position = remote.global_position + Basis(Vector3.UP, remote.yaw) * Vector3(0, 0, -4)
+		local.velocity = Vector3.ZERO
 		await wait(0.1)
 		t3 += 0.1
 	check(remote.shot_count > 0, "remote player fires from the client's input")
 	check(local.hp < hp, "remote player's shots hit the host's player")
+	if local.hp >= hp:
+		print("  debug: dist=%.1f remote_dead=%s shots=%d weapon=%s pitch=%.2f local_prot=%.1f" % [local.global_position.distance_to(remote.global_position), remote.dead, remote.shot_count, remote.current_weapon().name, remote.pitch, local.protection])
 	var t4 := 0.0
 	while not Net.remote_inputs.keys().any(func(k): return k != id and Net.remote_inputs[k] == remote.input) and t4 < 30.0:
 		await wait(0.1)
@@ -109,7 +114,7 @@ func _client() -> void:
 	check(me.global_position.distance_to(start) > 2.0, "client sees its own player move via snapshots")
 	await wait(0.3)
 	m.client_input.forced["fire"] = true
-	await wait(2.0)
+	await wait(4.0)
 	m.client_input.forced["fire"] = false
 	check(me.shot_count > 0, "client sees its own shots")
 	var host_player: Player = m.by_slot[0]

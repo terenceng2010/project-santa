@@ -74,7 +74,7 @@ The PC always hosts. People at the PC play split-screen as above, and friends jo
 2. Run the game on the PC. The character-select screen shows "Phones join at http://192.168.x.x:8080". The first time, Windows Firewall asks about Godot; allow it on private networks.
 3. Friends open that address on their phone (same Wi-Fi, not a guest network), pick a character and team, and tap READY. The match starts when every player, local and phone, is ready and both teams have someone.
 
-On the phone: drag on the left side to move, drag on the right side to aim, and use the FIRE, JUMP, MELEE, ZOOM, SWAP, USE and DROP buttons. Dragging while holding FIRE also aims. ZOOM is a tap toggle on phones: it stays on until you tap it again, swap weapon, melee or get splatted. If a phone locks or loses Wi-Fi mid-match, it reconnects by itself and gets its player back. The TV plays phone players' sounds quieter the further they are from the on-screen players. Phones play their own shot, hit, hurt and splash sounds; the TV plays everything.
+On the phone: drag on the left side to move, drag on the right side to aim, and use the FIRE, JUMP, MELEE, ZOOM, SWAP, USE and DROP buttons. Dragging while holding FIRE also aims. ZOOM is a tap toggle on phones: it stays on until you tap it again, swap weapon, melee or get splatted. There is no player cap: every phone that joins gets a player. If a phone locks or loses Wi-Fi mid-match, it reconnects by itself and gets its player back. The TV plays phone players' sounds quieter the further they are from the on-screen players. Phones play their own shot, hit, hurt and splash sounds; the TV plays everything.
 
 On the TV, Tab (or a gamepad's Back/Select button) switches between the split-screen views and an overview camera. If nobody is playing at the PC, the TV shows the overview.
 
@@ -99,7 +99,8 @@ Night-time snowfield with a frozen lake around a lit Christmas tree island. Thre
 - `scripts/model_builder.gd`: low-poly character models from primitives, with joints for the walk animation.
 - `scripts/weapon_models.gd`: low-poly weapon props, held in hand and shown in first person.
 - `scripts/sfx.gd`: placeholder sound effects synthesised in code (no audio files yet).
-- `tests/net_test.tscn`: two-process network test (run with `-- host`, then another copy with `-- client`).
+- `tests/net_test.tscn`: two-process network test (run with `-- host`, then another copy with `-- client`; add `--ws-port 8911` to both when the game is already running).
+- `tests/crowd_test.tscn`: a 16-player match, well past the old 8-slot limit.
 - `tests/smoke_test.tscn`: headless rules test. `tests/screenshot.tscn`: renders 4-player screenshots. `tests/perf_test.tscn`: frame-time check while firing.
 
 ```
