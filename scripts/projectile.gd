@@ -1,4 +1,4 @@
-class_name Projectile
+﻿class_name Projectile
 extends Node3D
 
 var shooter: Player
@@ -15,8 +15,9 @@ func setup(p_shooter: Player, pos: Vector3, vel: Vector3, w: Dictionary, p_match
 	game_match = p_match
 	position = pos
 	var mi := MeshInstance3D.new()
-	mi.mesh = ModelBuilder.sphere(w.get("size", 0.15))
-	mi.material_override = ModelBuilder.mat(w.color, 0.3)
+	mi.mesh = p_match._unit_sphere
+	mi.scale = Vector3.ONE * float(w.get("size", 0.15)) * 2.0
+	mi.material_override = p_match.fx_mat("projectile", w.color)
 	add_child(mi)
 
 

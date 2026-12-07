@@ -10,6 +10,10 @@ const BASE_Z := 34.0
 const SPAWN_Z := 41.0
 const HOLES := [Vector2(10.4, 6.0), Vector2(-10.4, 6.0), Vector2(0.0, -12.0)]
 const HOLE_R := 3.2
+const CHANNEL_W := 3.0
+const CHANNEL_CEIL := -0.9
+const POOL_Z := 28.5
+const POOL_R := 1.8
 
 var ornament_mats: Array[StandardMaterial3D] = []
 var _t := 0.0
@@ -19,6 +23,8 @@ func build() -> void:
 	_environment()
 	_ground()
 	_lake()
+	for team in 2:
+		_channel(team)
 	_tree()
 	for team in 2:
 		_base(team)
@@ -44,7 +50,12 @@ func is_in_water(pos: Vector3) -> bool:
 	if pos.y > WATER_Y:
 		return false
 	var d := Vector2(pos.x, pos.z).length()
-	return d < LAKE_R and d > ISLAND_R
+	if d < LAKE_R and d > ISLAND_R:
+		return true
+	var az := absf(pos.z)
+	if absf(pos.x) < CHANNEL_W * 0.5 and az > LAKE_R - 1.5 and az < POOL_Z + POOL_R:
+		return true
+	return Vector2(pos.x, az - POOL_Z).length() < POOL_R
 
 
 func is_on_ice(pos: Vector3) -> bool:
@@ -119,6 +130,24 @@ func _ground() -> void:
 	island.sides = 32
 	island.material = _m(Color(0.95, 0.96, 1.0))
 	csg.add_child(island)
+	# Underwater channels from the lake to a pool at each home base.
+	for s in [-1.0, 1.0]:
+		var tunnel := CSGBox3D.new()
+		var z0 := LAKE_R - 1.5
+		var z1 := POOL_Z
+		tunnel.size = Vector3(CHANNEL_W, CHANNEL_CEIL - BASIN_BOTTOM, z1 - z0)
+		tunnel.position = Vector3(0, (CHANNEL_CEIL + BASIN_BOTTOM) * 0.5, s * (z0 + z1) * 0.5)
+		tunnel.operation = CSGShape3D.OPERATION_SUBTRACTION
+		tunnel.material = _m(Color(0.3, 0.45, 0.55))
+		csg.add_child(tunnel)
+		var shaft := CSGCylinder3D.new()
+		shaft.radius = POOL_R
+		shaft.height = 4.0
+		shaft.sides = 20
+		shaft.position = Vector3(0, BASIN_BOTTOM + 2.0, s * POOL_Z)
+		shaft.operation = CSGShape3D.OPERATION_SUBTRACTION
+		shaft.material = _m(Color(0.3, 0.45, 0.55))
+		csg.add_child(shaft)
 	add_child(csg)
 
 
@@ -162,6 +191,30 @@ func _lake() -> void:
 		hole.operation = CSGShape3D.OPERATION_SUBTRACTION
 		ice.add_child(hole)
 	add_child(ice)
+
+
+func _channel(team: int) -> void:
+	var s := -1.0 if team == 0 else 1.0
+	var wm := StandardMaterial3D.new()
+	wm.albedo_color = Color(0.05, 0.25, 0.4, 0.55)
+	wm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	wm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	wm.roughness = 0.05
+	var pool := MeshInstance3D.new()
+	pool.mesh = ModelBuilder.cyl(POOL_R - 0.02, 0.05)
+	pool.position = Vector3(0, WATER_Y, s * POOL_Z)
+	pool.material_override = wm
+	add_child(pool)
+	var tc: Color = Game.TEAM_COLORS[team]
+	for i in 3:
+		var l := OmniLight3D.new()
+		l.light_color = tc.lerp(Color(0.3, 0.9, 1.0), 0.5)
+		l.light_energy = 1.5
+		l.omni_range = 5.0
+		l.position = Vector3(0, -2.0, s * lerpf(LAKE_R, POOL_Z, i / 2.0))
+		add_child(l)
+	# Glowing ring so the pool is easy to spot from the base.
+	ModelBuilder.part(self, ModelBuilder.torus(POOL_R, POOL_R + 0.25), Vector3(0, 0.05, s * POOL_Z), tc, Vector3.ZERO, Vector3(1, 0.4, 1), 1.5)
 
 
 func _tree() -> void:

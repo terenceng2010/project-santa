@@ -14,6 +14,9 @@ var result_text := ""
 var pause_layer: CanvasLayer
 var end_timer := 0.0
 var arena: Node3D
+var _fx_mats := {}
+var _unit_box := ModelBuilder.box(Vector3.ONE)
+var _unit_sphere := ModelBuilder.sphere(0.5)
 
 
 func _ready() -> void:
@@ -35,6 +38,8 @@ func _ready() -> void:
 	_build_viewports(configs)
 	_spawn_presents()
 	_build_pause_menu()
+	_warm_up_effects()
+	Sfx.play("start")
 	for c in configs:
 		if c.slot == 0:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -178,6 +183,7 @@ func _update_presents(delta: float) -> void:
 				elif _flat_dist(c.global_position, world.base_center(c.team)) < CAPTURE_RADIUS:
 					c.carrying = null
 					_send_home(pr, c.team)
+					Sfx.play("capture")
 					announce("P%d captured a present for %s!" % [c.slot + 1, Game.TEAM_NAMES[c.team]])
 			Present.State.DROPPED:
 				pr.drop_timer -= delta
@@ -199,7 +205,13 @@ func _try_collect_dropped(pr: Present) -> void:
 
 
 func _can_grab(p: Player) -> bool:
-	return not p.dead and p.carrying == null and not p.is_driver
+	return not p.dead and p.carrying == null and not p.is_driver and p.regrab_cooldown <= 0.0
+
+
+func drop_carried(p: Player) -> void:
+	if p.carrying:
+		_drop(p.carrying)
+		p.regrab_cooldown = 1.0
 
 
 func _near(p: Player, pos: Vector3) -> bool:
@@ -214,6 +226,7 @@ func _pick_up(p: Player, pr: Present) -> void:
 	pr.state = Present.State.CARRIED
 	pr.carrier = p
 	p.carrying = pr
+	Sfx.play("pickup")
 
 
 func _drop(pr: Present) -> void:
@@ -229,6 +242,7 @@ func _drop(pr: Present) -> void:
 	pr.state = Present.State.DROPPED
 	pr.carrier = null
 	pr.drop_timer = Present.DROP_RETURN_TIME
+	Sfx.play("drop")
 	pr.global_position = pos
 
 
@@ -268,6 +282,7 @@ func try_form_sleigh(p: Player) -> void:
 	deer.enter_sleigh(santa, true)
 	santa.enter_sleigh(deer, false)
 	announce("%s team's sleigh takes off!" % Game.TEAM_NAMES[p.team])
+	Sfx.play("jingle")
 
 
 func split_sleigh(p: Player) -> void:
@@ -297,34 +312,71 @@ func spawn_tracer(from: Vector3, to: Vector3, color: Color) -> void:
 	if len < 0.1:
 		return
 	var mi := MeshInstance3D.new()
-	mi.mesh = ModelBuilder.box(Vector3(0.025, 0.025, len))
-	var m := ModelBuilder.mat(color, 2.0)
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mi.material_override = m
+	mi.mesh = _unit_box
+	mi.material_override = fx_mat("tracer", color)
 	arena.add_child(mi)
 	mi.global_position = (from + to) * 0.5
 	if absf((to - from).normalized().dot(Vector3.UP)) < 0.99:
 		mi.look_at(to, Vector3.UP)
+	mi.scale = Vector3(0.025, 0.025, len)
 	get_tree().create_timer(0.05).timeout.connect(mi.queue_free)
 
 
 func spawn_puff(pos: Vector3, color: Color, size: float) -> void:
 	var mi := MeshInstance3D.new()
-	mi.mesh = ModelBuilder.sphere(size * 0.5)
-	var m := ModelBuilder.mat(color, 0.5)
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mi.material_override = m
+	mi.mesh = _unit_sphere
+	mi.material_override = fx_mat("puff", color)
 	arena.add_child(mi)
 	mi.global_position = pos
+	mi.scale = Vector3.ONE * size
 	var tw := create_tween()
-	tw.tween_property(mi, "scale", Vector3.ONE * 1.8, 0.25)
-	tw.parallel().tween_property(m, "albedo_color:a", 0.0, 0.25)
+	tw.tween_property(mi, "scale", Vector3.ONE * size * 1.8, 0.25)
 	tw.tween_callback(mi.queue_free)
 
+
+# Effect materials are cached and kept alive: freeing the last material of a shader
+# variant makes the renderer recompile it on the next shot, which caused big hitches.
+func fx_mat(kind: String, color: Color) -> StandardMaterial3D:
+	var key := kind + color.to_html()
+	if _fx_mats.has(key):
+		return _fx_mats[key]
+	var m: StandardMaterial3D
+	match kind:
+		"tracer":
+			m = ModelBuilder.mat(color, 2.0)
+			m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		"puff":
+			m = ModelBuilder.mat(color, 0.5)
+			m.albedo_color.a = 0.55
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_:
+			m = ModelBuilder.mat(color, 0.3)
+	_fx_mats[key] = m
+	return m
+
+
+func _warm_up_effects() -> void:
+	# Draw every effect material once in front of each camera so shaders compile during load.
+	var holder := Node3D.new()
+	arena.add_child(holder)
+	for p in players:
+		var xf := p.camera_transform()
+		var i := 0
+		for w in Characters.WEAPONS.values():
+			for kind in ["tracer", "puff", "projectile"]:
+				var mi := MeshInstance3D.new()
+				mi.mesh = _unit_sphere
+				mi.material_override = fx_mat(kind, w.color)
+				holder.add_child(mi)
+				mi.global_position = xf * Vector3((i % 10 - 5) * 0.05, 0, -1.0)
+				mi.scale = Vector3.ONE * 0.01
+				i += 1
+	get_tree().create_timer(0.3).timeout.connect(holder.queue_free)
 
 func _end_match() -> void:
 	match_over = true
 	end_timer = 10.0
+	Sfx.play("capture", 0.8)
 	var s := scores()
 	if s[0] > s[1]:
 		result_text = "RED TEAM WINS %d - %d!" % [s[0], s[1]]

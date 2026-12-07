@@ -49,6 +49,19 @@ func _run() -> void:
 	check(santa.carrying == null, "present captured at home base")
 	check(m.scores()[0] == 1 and m.scores()[1] == 0 and m.presents_at_tree() == 11, "score now 1-0 (got %s)" % str(m.scores()))
 
+	# Manual drop and regrab cooldown.
+	santa.global_position = Vector3(3.6, 0.3, 0)
+	await frames(5)
+	check(santa.carrying != null, "santa grabs another present")
+	m.drop_carried(santa)
+	await frames(2)
+	check(santa.carrying == null and santa.can_fire(), "manual drop frees weapons")
+	await frames(70)
+	check(santa.carrying != null, "santa can regrab after cooldown")
+	m.drop_carried(santa)
+	santa.global_position = m.world.base_center(0) + Vector3(0, 0.1, 0)
+	await frames(3)
+
 	# Damage and death drops present.
 	penguin.global_position = m._slot_position(0, 0) + Vector3(0, 0.1, 0)
 	await frames(5)
@@ -78,10 +91,46 @@ func _run() -> void:
 	await frames(30)
 	check(snowman.swimming, "snowman swims in hole")
 	penguin._respawn()
+	var hp_spawn := penguin.hp
+	penguin.take_damage(50.0, santa)
+	check(penguin.hp == hp_spawn, "respawned player is protected")
+	penguin.protection = 0.0
 	var hole2: Vector2 = World.HOLES[1]
 	penguin.global_position = Vector3(hole2.x, -1.5, hole2.y)
 	await frames(5)
 	check(penguin.swimming, "penguin swims")
+
+	# Penguin belly-slides on ice and swims the home channel.
+	penguin.global_position = Vector3(-12, 0.3, -6)
+	await frames(20)
+	check(penguin.belly, "penguin belly-slides on ice")
+	check(m.world.is_in_water(Vector3(0, -1.8, -24)), "channel counts as water")
+	penguin.global_position = Vector3(0, -1.8, -24)
+	await frames(5)
+	check(penguin.swimming, "penguin swims in the channel")
+
+	# Big characters fit in the channel while swimming.
+	snowman.global_position = Vector3(0, -2.6, 24)
+	await frames(20)
+	check(snowman.swimming and snowman.global_position.y < World.CHANNEL_CEIL and snowman.capsule.height < 1.5, "snowman fits in the channel (y %.2f)" % snowman.global_position.y)
+
+	# Reindeer glide.
+	deer.global_position = Vector3(30, 8.0, 20)
+	deer.velocity = Vector3.ZERO
+	deer.input.forced["jump"] = true
+	await frames(40)
+	check(deer.gliding and deer.velocity.y >= -1.7, "reindeer glides slowly (vy %.2f)" % deer.velocity.y)
+	deer.input.forced.clear()
+
+	# Ammo.
+	santa.weapon_index = 1
+	check(santa.ammo.has("coal_lobber") and not santa.ammo.has("candy_cane_rifle"), "only projectile weapons have ammo")
+	santa.ammo["coal_lobber"] = 0.0
+	check(santa.out_of_ammo(), "coal lobber can run dry")
+	santa.global_position = m.world.base_center(0) + Vector3(0, 0.2, 0)
+	await frames(150)
+	check(santa.ammo["coal_lobber"] >= 8.0, "ammo refills at home base")
+	santa.weapon_index = 0
 
 	# Hitscan shot from santa at snowman.
 	await frames(250)

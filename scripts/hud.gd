@@ -85,6 +85,7 @@ func _process(delta: float) -> void:
 	var parts: Array[String] = []
 	for i in ws.size():
 		var wn: String = Characters.WEAPONS[ws[i]].name
+		wn += player.ammo_text(ws[i])
 		parts.append(("[%s]" % wn) if i == player.weapon_index else wn)
 	weapon_label.text = "  ".join(parts)
 	if not player.can_fire() and not player.dead:
@@ -94,8 +95,10 @@ func _process(delta: float) -> void:
 		center_label.text = game_match.result_text
 	elif player.dead:
 		center_label.text = "Splatted! Back in %d" % int(ceil(player.respawn_timer))
+	elif player.out_of_ammo() and player.can_fire():
+		center_label.text = "OUT OF AMMO\nRefill at your home base, or switch weapon"
 	elif player.carrying:
-		center_label.text = "CARRYING A PRESENT\nGet it to your base!"
+		center_label.text = "CARRYING A PRESENT\nGet it home!  (%s: drop it)" % player.input.drop_key_name()
 	else:
 		center_label.text = ""
 
@@ -105,6 +108,12 @@ func _process(delta: float) -> void:
 		prompt = "%s: leave sleigh" % key
 	elif game_match.find_sleigh_partner(player) != null:
 		prompt = "%s: form the sleigh!" % key
+	elif player.protection > 0.0:
+		prompt = "Spawn protection %.0f s (ends if you shoot)" % ceil(player.protection)
+	elif player.at_home() and player.ammo_needs_refill():
+		prompt = "Refilling ammo"
+	elif player.gliding:
+		prompt = "Gliding"
 	elif player.swimming:
 		prompt = "Swimming" + (" (fast!)" if player.char_id == "penguin" else "")
 	prompt_label.text = prompt
@@ -114,6 +123,8 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	if player == null:
 		return
+	if game_match.world.is_in_water(player.camera_transform().origin):
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.3, 0.55, 0.35))
 	if player.hurt_flash > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 0, 0, player.hurt_flash * 0.8))
 	if player.dead or player.is_driver:

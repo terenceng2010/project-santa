@@ -55,4 +55,43 @@ func _run() -> void:
 	penguin.yaw = PI
 	await get_tree().create_timer(1.0).timeout
 	get_viewport().get_texture().get_image().save_png(out.replace(".png", "_2.png"))
+
+	m.split_sleigh(santa)
+	await get_tree().create_timer(0.3).timeout
+	penguin.global_position = Vector3(-12, 0.3, -6)
+	penguin.yaw = PI * 0.5
+	snowman.global_position = Vector3(-15, 0.3, -11)
+	_aim(snowman, penguin.global_position + Vector3(0, -0.6, 0))
+	santa.global_position = Vector3(4, 0.3, -36)
+	_aim(santa, Vector3(0, -0.5, -28.5))
+	deer.global_position = Vector3(-6, 0.3, -9)
+	_aim(deer, penguin.global_position)
+	await get_tree().create_timer(1.0).timeout
+	get_viewport().get_texture().get_image().save_png(out.replace(".png", "_3.png"))
+	penguin.global_position = Vector3(0, -2.2, -21)
+	penguin.yaw = 0.0
+	penguin.pitch = -0.1
+	await get_tree().create_timer(0.4).timeout
+	get_viewport().get_texture().get_image().save_png(out.replace(".png", "_4.png"))
+
+	santa.global_position = Vector3(0, -2.4, -24)
+	santa.yaw = 0.0
+	penguin.global_position = Vector3(0, -2.4, -20.5)
+	await get_tree().create_timer(0.3).timeout
+	_aim(penguin, santa.global_position + Vector3(0, 0.4, 0))
+	await get_tree().create_timer(0.3).timeout
+	get_viewport().get_texture().get_image().save_png(out.replace(".png", "_5.png"))
+	m.queue_free()
+	var menu = load("res://scenes/menu.tscn").instantiate()
+	get_tree().root.add_child(menu)
+	await get_tree().process_frame
+	menu.stats_page.visible = true
+	await get_tree().create_timer(0.5).timeout
+	get_viewport().get_texture().get_image().save_png(out.replace(".png", "_menu.png"))
 	get_tree().quit()
+
+
+func _aim(p: Player, target: Vector3) -> void:
+	var d := target - (p.global_position + Vector3(0, p.eye_height(), 0))
+	p.yaw = atan2(-d.x, -d.z)
+	p.pitch = atan2(d.y, Vector2(d.x, d.z).length())

@@ -18,7 +18,7 @@ C:\software\Godot_v4.7.2-stable_win64.exe --path C:\Projects\project-santa
 - 12 presents start under the Christmas tree in the middle of the frozen lake.
 - Grab one and carry it to your team's home (Red or Blue) to score it.
 - Presents at an enemy home can be raided and carried to yours.
-- Carrying a present stows your weapons and slows you a little.
+- Carrying a present stows your weapons and slows you a little. Drop it any time to fight back.
 - If the carrier is splatted, the present drops. Anyone can pick it up; a team touching its own dropped present sends it home. Untouched drops go back where they came from after 15 s.
 - Most presents at home after 5 minutes wins. Both teams need at least one player to start.
 
@@ -27,12 +27,20 @@ C:\software\Godot_v4.7.2-stable_win64.exe --path C:\Projects\project-santa
 | | HP | Speed | Weapons | Special |
 |---|---|---|---|---|
 | Santa | 160 | 6.0 | Candy Cane Rifle, Coal Lobber (splash) | Forms the sleigh with a Reindeer |
-| Reindeer | 120 | 8.5 | Jingle Bell SMG, Eggnog Beam (heals team) | High jump, drives the sleigh |
+| Reindeer | 120 | 8.5 | Jingle Bell SMG, Eggnog Beam (heals team) | High jump, glides (hold jump in the air), drives the sleigh |
 | Elf | 85 | 8.0 | Toy Crossbow, Slingshot, Tack Pistol | Tiny hitbox, double jump |
 | Snowman | 230 | 4.8 | Snowball Gatling, Icicle Shotgun | Huge and tanky, slow swimmer |
-| Penguin | 110 | 6.0 | Fish Flinger, Ice Cube Pistol | Swims 2.4x and dives, belly-slides on ice |
+| Penguin | 110 | 6.0 | Fish Flinger, Ice Cube Pistol | Swims 2.4x and dives, belly-slides on ice (1.6x) |
 
 **Sleigh:** a Santa and a Reindeer on the same team stand close, either presses interact. The Reindeer drives (18 m/s, land only), Santa rides and shoots. Damage to the sleigh is split between both. Interact again to split up.
+
+## Respawning
+
+Splatted players respawn at home after 4 s with 3 s of spawn protection (they blink). Firing a weapon ends the protection early.
+
+## Ammo
+
+Projectile weapons (Coal Lobber 8, Slingshot 30, Snowball Gatling 150, Fish Flinger 25) have limited ammo that refills while you stand in your home base, and fully when you respawn. Hitscan weapons are unlimited. The main menu's **Weapons & characters** page lists every stat.
 
 ## Controls
 
@@ -44,13 +52,14 @@ C:\software\Godot_v4.7.2-stable_win64.exe --path C:\Projects\project-santa
 | Jump | Space | H | A |
 | Switch weapon | Q / wheel / 1-3 | U | Y / LB |
 | Interact (sleigh) | E | O | X |
+| Drop present | G | Y | B |
 | Pause | Esc | Esc | Start |
 
 In the menu, gamepads can press A to join, Y to cycle character, Start to begin.
 
 ## Map
 
-Night-time snowfield with a frozen lake around a lit Christmas tree island. Three holes in the ice lead to open water (only the Penguin is quick in there). Bases sit at each end with snow walls and side forts for cover.
+Night-time snowfield with a frozen lake around a lit Christmas tree island. Three holes in the ice lead to open water (only the Penguin is quick in there). Underwater channels run from the lake to a pool at each home base. Everyone swims where they look, so any character can dive in (look down and swim), but the Penguin is by far the fastest. Bases sit at each end with snow walls and side forts for cover.
 
 ## Code layout
 
@@ -60,7 +69,8 @@ Night-time snowfield with a frozen lake around a lit Christmas tree island. Thre
 - `scripts/player.gd`: movement, swimming, ice, shooting, damage, respawn.
 - `scripts/world.gd`: the map, built in code.
 - `scripts/model_builder.gd`: placeholder character models from primitives.
-- `tests/smoke_test.tscn`: headless rules test. `tests/screenshot.tscn`: renders a 4-player screenshot.
+- `scripts/sfx.gd`: placeholder sound effects synthesised in code (no audio files yet).
+- `tests/smoke_test.tscn`: headless rules test. `tests/screenshot.tscn`: renders 4-player screenshots. `tests/perf_test.tscn`: frame-time check while firing.
 
 ```
 C:\software\Godot_v4.7.2-stable_win64_console.exe --headless --path . res://tests/smoke_test.tscn

@@ -1,12 +1,13 @@
 ﻿extends Control
 
-const CONTROLS := """Keyboard left:  WASD move, mouse look, left click / F fire, Space jump, Q / wheel / 1-3 weapon, E interact
-Keyboard right: IJKL move, arrow keys look, Enter / Numpad 0 / slash fire, H jump, U weapon, O interact
-Gamepad:        left stick move, right stick look, RT / RB fire, A jump, Y / LB weapon, X interact, Start pause
+const CONTROLS := """Keyboard left:  WASD move, mouse look, left click / F fire, Space jump, Q / wheel / 1-3 weapon, E interact, G drop present
+Keyboard right: IJKL move, arrow keys look, Enter / Numpad 0 / slash fire, H jump, U weapon, O interact, Y drop present
+Gamepad:        left stick move, right stick look, RT / RB fire, A jump, Y / LB weapon, X interact, B drop present, Start pause
 Esc pauses. Santa + Reindeer on the same team: stand close and press interact to form the sleigh."""
 
 var rows: Array = []
 var status_label: Label
+var stats_page: Control
 var _pad_prev := {}
 
 
@@ -79,7 +80,15 @@ func _ready() -> void:
 	start.add_theme_font_size_override("font_size", 28)
 	start.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	start.pressed.connect(_start)
-	v.add_child(start)
+	var buttons := HBoxContainer.new()
+	buttons.add_theme_constant_override("separation", 20)
+	v.add_child(buttons)
+	buttons.add_child(start)
+	var stats_btn := Button.new()
+	stats_btn.text = "  Weapons & characters  "
+	stats_btn.add_theme_font_size_override("font_size", 22)
+	stats_btn.pressed.connect(func(): stats_page.visible = true)
+	buttons.add_child(stats_btn)
 	status_label = Label.new()
 	status_label.add_theme_color_override("font_color", Color(1, 0.6, 0.5))
 	v.add_child(status_label)
@@ -87,6 +96,8 @@ func _ready() -> void:
 	help.text = CONTROLS
 	help.add_theme_font_size_override("font_size", 16)
 	v.add_child(help)
+	stats_page = _build_stats_page()
+	add_child(stats_page)
 	_refresh()
 
 
@@ -145,3 +156,96 @@ func _start() -> void:
 		status_label.text = "Both teams need at least one player."
 		return
 	Game.start_match(configs)
+
+
+func _build_stats_page() -> Control:
+	var page := PanelContainer.new()
+	page.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.03, 0.05, 0.12, 1.0)
+	page.add_theme_stylebox_override("panel", style)
+	page.visible = false
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 40)
+	page.add_child(margin)
+	var scroll := ScrollContainer.new()
+	margin.add_child(scroll)
+	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation", 12)
+	scroll.add_child(v)
+
+	var back := Button.new()
+	back.text = "  Back  "
+	back.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	back.pressed.connect(func(): page.visible = false)
+	v.add_child(back)
+
+	v.add_child(_heading("Characters"))
+	var crow: Array = []
+	for id in Characters.ORDER:
+		var c: Dictionary = Characters.CLASSES[id]
+		var extras: Array[String] = []
+		if c.get("double_jump", false):
+			extras.append("double jump")
+		if c.get("glide", false):
+			extras.append("glides (hold jump in air)")
+		if c.get("ice_slide", false):
+			extras.append("belly-slides on ice")
+		crow.append([c.name, str(int(c.hp)), "%.1f" % c.speed, "%.1f" % c.jump, "%.2fx" % c.swim,
+			"%.2f x %.1f m" % [c.radius * 2.0, c.height], ", ".join(extras)])
+	v.add_child(_table(["Character", "HP", "Speed m/s", "Jump", "Swim", "Hitbox (w x h)", "Special"], crow))
+
+	v.add_child(_heading("Weapons"))
+	var wrow: Array = []
+	for id in Characters.WEAPONS:
+		var w: Dictionary = Characters.WEAPONS[id]
+		var users: Array[String] = []
+		for cid in Characters.ORDER:
+			if id in Characters.CLASSES[cid].weapons:
+				users.append(Characters.CLASSES[cid].name)
+		var rate := 1.0 / float(w.interval)
+		var per_shot := float(w.damage) * int(w.pellets)
+		var kind := "Projectile" if w.projectile else "Hitscan"
+		if w.get("splash", 0.0) > 0.0:
+			kind += ", splash %.1f m" % w.splash
+		if w.get("heal", false):
+			kind += ", heals team"
+		var reach := ("%d m" % int(w.range)) if w.has("range") else ("%d m/s" % int(w.speed))
+		var ammo_s := str(w.ammo) if w.has("ammo") else "unlimited"
+		var dmg := ("%d x %d" % [int(w.damage), int(w.pellets)]) if int(w.pellets) > 1 else str(int(w.damage))
+		wrow.append([w.name, ", ".join(users), dmg, "%.1f/s" % rate, str(int(per_shot * rate)), kind, reach, ammo_s])
+	v.add_child(_table(["Weapon", "Used by", "Damage", "Fire rate", "DPS", "Type", "Range / speed", "Ammo"], wrow))
+
+	var note := Label.new()
+	note.text = "Projectile ammo refills while you stand in your home base, and fully on respawn. First-cut numbers: tune them in scripts/characters.gd."
+	note.add_theme_color_override("font_color", Color(0.7, 0.8, 1))
+	v.add_child(note)
+	return page
+
+
+func _heading(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 30)
+	l.add_theme_color_override("font_color", Color(1, 0.85, 0.4))
+	return l
+
+
+func _table(headers: Array, rows_data: Array) -> GridContainer:
+	var g := GridContainer.new()
+	g.columns = headers.size()
+	g.add_theme_constant_override("h_separation", 26)
+	g.add_theme_constant_override("v_separation", 6)
+	for h in headers:
+		var l := Label.new()
+		l.text = h
+		l.add_theme_color_override("font_color", Color(0.7, 0.8, 1))
+		g.add_child(l)
+	for r in rows_data:
+		for cell in r:
+			var l := Label.new()
+			l.text = str(cell)
+			g.add_child(l)
+	return g

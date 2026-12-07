@@ -12,6 +12,8 @@ var kind: Kind
 var joy := -1
 var _prev := {}
 var _edge := {}
+# Lets tests hold buttons without a real device.
+var forced := {}
 
 
 static func for_slot(slot: int, joy_id: int) -> PlayerInput:
@@ -26,14 +28,25 @@ static func for_slot(slot: int, joy_id: int) -> PlayerInput:
 
 
 func poll() -> void:
-	for a in ["jump", "switch", "interact", "w1", "w2", "w3"]:
+	for a in ["jump", "switch", "interact", "drop", "w1", "w2", "w3"]:
 		var now := _held(a)
 		_edge[a] = now and not _prev.get(a, false)
 		_prev[a] = now
 
 
+func held(action: String) -> bool:
+	return _prev.get(action, false)
+
+
 func just(action: String) -> bool:
 	return _edge.get(action, false)
+
+
+func drop_key_name() -> String:
+	match kind:
+		Kind.KB_LEFT: return "G"
+		Kind.KB_RIGHT: return "Y"
+		_: return "B"
 
 
 func interact_key_name() -> String:
@@ -48,12 +61,15 @@ func _key(k: Key) -> bool:
 
 
 func _held(action: String) -> bool:
+	if forced.has(action):
+		return forced[action]
 	match kind:
 		Kind.KB_LEFT:
 			match action:
 				"jump": return _key(KEY_SPACE)
 				"switch": return _key(KEY_Q)
 				"interact": return _key(KEY_E)
+				"drop": return _key(KEY_G)
 				"w1": return _key(KEY_1)
 				"w2": return _key(KEY_2)
 				"w3": return _key(KEY_3)
@@ -62,6 +78,7 @@ func _held(action: String) -> bool:
 				"jump": return _key(KEY_H)
 				"switch": return _key(KEY_U)
 				"interact": return _key(KEY_O)
+				"drop": return _key(KEY_Y)
 		Kind.PAD:
 			if joy < 0:
 				return false
@@ -69,6 +86,7 @@ func _held(action: String) -> bool:
 				"jump": return Input.is_joy_button_pressed(joy, JOY_BUTTON_A)
 				"switch": return Input.is_joy_button_pressed(joy, JOY_BUTTON_Y) or Input.is_joy_button_pressed(joy, JOY_BUTTON_LEFT_SHOULDER)
 				"interact": return Input.is_joy_button_pressed(joy, JOY_BUTTON_X)
+				"drop": return Input.is_joy_button_pressed(joy, JOY_BUTTON_B)
 	return false
 
 
