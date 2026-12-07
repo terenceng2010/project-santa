@@ -71,6 +71,13 @@ func _host() -> void:
 		t3 += 0.1
 	check(remote.shot_count > 0, "remote player fires from the client's input")
 	check(local.hp < hp, "remote player's shots hit the host's player")
+	var t4 := 0.0
+	while not Net.remote_inputs.keys().any(func(k): return k != id and Net.remote_inputs[k] == remote.input) and t4 < 30.0:
+		await wait(0.1)
+		t4 += 0.1
+	var new_ids: Array = Net.remote_players.keys().filter(func(k): return k != id)
+	check(new_ids.size() == 1 and Net.remote_players.size() == 1, "dropped client reconnects as one lobby entry")
+	check(not new_ids.is_empty() and remote.input == Net.remote_inputs.get(new_ids[0]), "reconnected client gets its old player back")
 	# Give the client time to finish its own checks before the host goes away.
 	await wait(5.0)
 	_finish()
@@ -107,6 +114,25 @@ func _client() -> void:
 	check(me.shot_count > 0, "client sees its own shots")
 	var host_player: Player = m.by_slot[0]
 	check(host_player.hp < host_player.stats.hp, "client sees the host's player take damage")
+	var old_id := multiplayer.get_unique_id()
+	Net._drop_and_reconnect("test drop")
+	var t2 := 0.0
+	var m2 = null
+	while t2 < 20.0:
+		await wait(0.1)
+		t2 += 0.1
+		var cs := get_tree().current_scene
+		if cs and cs != m and cs.has_method("apply_snapshot") and cs.own_player:
+			m2 = cs
+			break
+	check(m2 != null and m2.own_player.slot == 4 and multiplayer.get_unique_id() != old_id, "client rejoins its match after the connection drops")
+	if m2:
+		await wait(0.5)
+		var p2: Vector3 = m2.own_player.global_position
+		m2.client_input.forced["move"] = Vector2(0, -1)
+		await wait(1.5)
+		m2.client_input.forced["move"] = Vector2.ZERO
+		check(m2.own_player.global_position.distance_to(p2) > 1.5, "rejoined client can move again")
 	_finish()
 
 

@@ -51,6 +51,7 @@ func _ready() -> void:
 		_build_client_view(configs)
 	else:
 		_build_viewports(configs)
+		Sfx.listener_source = _listener_positions
 	for p in players:
 		by_slot[p.slot] = p
 	_spawn_presents()
@@ -59,6 +60,19 @@ func _ready() -> void:
 	Sfx.play("start")
 	if _has_mouse_player():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+
+func _exit_tree() -> void:
+	Sfx.listener_source = Callable()
+
+
+func _listener_positions() -> Array:
+	var out := []
+	for p in players:
+		if is_instance_valid(p) and p.input and p.input.kind != PlayerInput.Kind.NET:
+			out.append(p.global_position)
+	return out
 
 
 func _build_viewports(configs: Array) -> void:

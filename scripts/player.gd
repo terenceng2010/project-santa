@@ -303,16 +303,16 @@ func _move(delta: float) -> void:
 	if swimming != was_swimming:
 		_set_swim_body(swimming)
 	if swimming and not was_swimming:
-		Sfx.play("splash", 1.0, clampf(-velocity.y * 0.8 - 6.0, -10.0, 2.0))
+		_sfx("splash", 1.0, clampf(-velocity.y * 0.8 - 6.0, -10.0, 2.0))
 	elif was_swimming and not swimming and velocity.y > 0.0:
-		Sfx.play("splash", 1.4, -8.0)
+		_sfx("splash", 1.4, -8.0)
 	if swimming:
 		_stroke_t -= delta
 		if _stroke_t <= 0.0 and mv != Vector2.ZERO:
 			var fast := char_id == "penguin"
-			Sfx.play("stroke", 1.3 if fast else 0.9, -6.0)
+			_sfx("stroke", 1.3 if fast else 0.9, -6.0)
 			if randf() < 0.5:
-				Sfx.play("bubble", randf_range(0.8, 1.4), -12.0)
+				_sfx("bubble", randf_range(0.8, 1.4), -12.0)
 			_stroke_t = 0.35 if fast else 0.7
 
 	if swimming:
@@ -331,7 +331,7 @@ func _move(delta: float) -> void:
 		var was_belly := belly
 		belly = world.is_on_ice(global_position) and global_position.y < 0.4 and stats.get("ice_slide", false)
 		if belly and not was_belly:
-			Sfx.play("slide")
+			_sfx("slide")
 		var accel := 45.0 if is_on_floor() else 12.0
 		if on_ice:
 			if stats.get("ice_slide", false):
@@ -358,7 +358,7 @@ func _move(delta: float) -> void:
 				velocity.y = maxf(velocity.y, -1.6)
 				_glide_snd -= delta
 				if _glide_snd <= 0.0:
-					Sfx.play("glide", 1.0, -9.0)
+					_sfx("glide", 1.0, -9.0)
 					_glide_snd = 0.7
 			if input.just("jump") and air_jumps > 0:
 				air_jumps -= 1
@@ -387,7 +387,7 @@ func _footsteps(delta: float) -> void:
 		var ice := world.is_on_ice(global_position)
 		# Bigger characters take heavier, lower steps.
 		var pitch := 1.3 - capsule.radius * 0.8
-		Sfx.play("step_ice" if ice else "step_snow", pitch, -10.0 + capsule.radius * 6.0)
+		_sfx("step_ice" if ice else "step_snow", pitch, -10.0 + capsule.radius * 6.0)
 		_step_t = clampf(0.4 * stats.height / maxf(hspeed, 1.0) * 3.0, 0.22, 0.6)
 
 
@@ -427,7 +427,7 @@ func _weapons(delta: float) -> void:
 		var w := current_weapon()
 		if out_of_ammo():
 			if _empty_click <= 0.0:
-				Sfx.play("empty", 1.0, -10.0)
+				_sfx("empty", 1.0, -10.0)
 				_empty_click = 0.4
 				_switch_to_loaded()
 			return
@@ -450,7 +450,7 @@ func melee_weapon() -> Dictionary:
 func _melee(w: Dictionary) -> void:
 	_melee_anim = 1.0
 	melee_count += 1
-	Sfx.play("swing", 1.3 - capsule.radius * 0.6, -6.0)
+	_sfx("swing", 1.3 - capsule.radius * 0.6, -6.0)
 	var xf := camera_transform()
 	var excludes: Array[RID] = [get_rid()]
 	if sleigh_partner:
@@ -466,7 +466,7 @@ func _melee(w: Dictionary) -> void:
 			# A carrier's melee also shoves, to clear a path home.
 			if carrying:
 				victim.knock_back(Basis(Vector3.UP, yaw) * Vector3.FORWARD * 14.0 + Vector3.UP * 4.0)
-			Sfx.play("bonk", 1.0, -4.0)
+			_sfx("bonk", 1.0, -4.0)
 			return
 
 
@@ -505,7 +505,7 @@ func _shoot(w: Dictionary) -> void:
 	_recoil = 1.0
 	shot_count += 1
 	var snd := "heal" if w.get("heal", false) else ("throw" if w.projectile else "shoot")
-	Sfx.play(snd, 1.25 - capsule.radius * 0.6, -13.0)
+	_sfx(snd, 1.25 - capsule.radius * 0.6, -13.0)
 	var spread: float = w.spread * (0.35 if zooming else 1.0)
 	for i in int(w.pellets):
 		var dir := _spread(fwd, xf.basis, spread)
@@ -693,14 +693,22 @@ func _apply_damage(amount: float, attacker: Player) -> void:
 		return
 	hp -= amount
 	if hurt_flash <= 0.1:
-		Sfx.play("hurt", 1.0, -8.0)
+		_sfx("hurt", 1.0, -8.0)
 	hurt_flash = 0.25
 	if attacker:
 		if attacker.hit_marker <= 0.05:
-			Sfx.play("hit", 1.0, -6.0)
+			attacker._sfx("hit", 1.0, -6.0)
 		attacker.hit_marker = 0.15
 	if hp <= 0.0:
 		die(attacker)
+
+
+# The room hears its own on-screen players at full volume and phone players by distance.
+func _sfx(sound: String, pitch := 1.0, volume_db := 0.0) -> void:
+	if input == null or input.kind != PlayerInput.Kind.NET:
+		Sfx.play(sound, pitch, volume_db)
+	else:
+		Sfx.play_at(sound, global_position, pitch, volume_db)
 
 
 func die(killer: Player) -> void:
@@ -711,7 +719,7 @@ func die(killer: Player) -> void:
 	dead = true
 	if input:
 		input.touch_zoom_on = false
-	Sfx.play("splat")
+	_sfx("splat")
 	hp = 0.0
 	respawn_timer = RESPAWN_TIME
 	game_match.on_player_died(self, killer)

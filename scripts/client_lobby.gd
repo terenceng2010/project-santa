@@ -199,7 +199,7 @@ func _refresh() -> void:
 	ready_button.text = "READY!  (tap to change)" if ready else "READY"
 	ready_button.modulate = Color(0.5, 1, 0.6) if ready else Color.WHITE
 	var connected := _connected()
-	retry.visible = not Net.is_client()
+	retry.visible = not Net.is_client() and not Net.reconnecting()
 	if connected:
 		status.text = "Connected. Waiting for everyone to be ready..." if ready else "Connected to the host. Pick your character and team."
 	else:

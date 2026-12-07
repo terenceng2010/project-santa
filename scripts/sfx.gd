@@ -4,6 +4,10 @@ extends Node
 
 const RATE := 22050
 const VOICES := 32
+const NEAR_DIST := 6.0
+const MAX_FALLOFF_DB := 30.0
+# With only phones playing, the TV shows the overview, so every player's sounds are a little quieter.
+const OVERVIEW_DB := 8.0
 
 var _streams := {}
 var _players: Array[AudioStreamPlayer] = []
@@ -43,6 +47,25 @@ func _ready() -> void:
 	if OS.has_feature("web"):
 		for st in _streams.values():
 			AudioServer.register_stream_as_sample(st)
+
+
+# Set by the match: world positions of players the room is watching on screen.
+var listener_source := Callable()
+
+
+# Quieter with distance from the nearest on-screen player; full volume up close.
+func play_at(sound: String, pos: Vector3, pitch := 1.0, volume_db := 0.0) -> void:
+	var listeners: Array = listener_source.call() if listener_source.is_valid() else []
+	if listeners.is_empty():
+		play(sound, pitch, volume_db - OVERVIEW_DB)
+		return
+	var d := INF
+	for l in listeners:
+		d = minf(d, pos.distance_to(l))
+	var falloff := 0.0 if d <= NEAR_DIST else 20.0 * log(d / NEAR_DIST) / log(10.0)
+	if falloff > MAX_FALLOFF_DB:
+		return
+	play(sound, pitch, volume_db - falloff)
 
 
 func play(sound: String, pitch := 1.0, volume_db := 0.0) -> void:

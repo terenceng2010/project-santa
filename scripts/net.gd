@@ -11,6 +11,10 @@ const WS_PORT := 8910
 const HTTP_PORT := 8080
 const MAX_PLAYERS := 8
 const SNAPSHOT_RATE := 30.0
+const RECONNECT_INTERVAL := 2.0
+const RECONNECT_GIVE_UP := 180.0
+# A locked phone can leave a socket that looks open but is dead; no snapshots this long means reconnect.
+const STALE_SECONDS := 4.0
 # Order of the button bits in client input packets.
 const BUTTONS := ["fire", "jump", "switch", "interact", "drop", "melee", "zoom", "w1", "w2", "w3", "w4"]
 
@@ -28,6 +32,16 @@ var my_slot := -1
 var host_address := ""
 var status_text := ""
 var web_server: WebServer
+# Client: identifies this phone across reconnects, so the host can hand back its player.
+var token := ""
+var _ever_connected := false
+var _reconnect_left := 0.0
+var _reconnect_t := 0.0
+var _last_packet := 0.0
+# Host: peer_id -> token, and token -> {slot, info, input} for phones in the running match.
+var peer_tokens := {}
+var match_seats := {}
+var match_configs: Array = []
 
 
 func is_host() -> bool:
@@ -70,6 +84,8 @@ func host() -> void:
 
 
 func join(address: String) -> void:
+	if token == "":
+		token = _make_token()
 	host_address = address
 	peer = _new_peer()
 	var url := address if address.begins_with("ws") else "ws://%s:%d" % [address, WS_PORT]
@@ -84,6 +100,64 @@ func join(address: String) -> void:
 		multiplayer.connected_to_server.connect(_on_connected)
 		multiplayer.connection_failed.connect(_on_connection_failed)
 		multiplayer.server_disconnected.connect(_on_server_disconnected)
+
+
+func _make_token() -> String:
+	if OS.has_feature("web"):
+		# sessionStorage survives a reload of the same tab, so a reloaded phone gets its player back too.
+		var t = JavaScriptBridge.eval("(function(){try{var t=sessionStorage.getItem('santaToken');if(!t){t=Math.random().toString(36).slice(2)+Date.now().toString(36);sessionStorage.setItem('santaToken',t);}return t;}catch(e){return '';}})()", true)
+		if t is String and t != "":
+			return t
+	var c := Crypto.new()
+	return c.generate_random_bytes(12).hex_encode()
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+
+
+func reconnecting() -> bool:
+	return _reconnect_left > 0.0
+
+
+func _process(delta: float) -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	if role == Role.HOST and now - _last_packet >= 1.0:
+		_last_packet = now
+		if multiplayer.get_peers().size() > 0:
+			ping.rpc()
+	if role == Role.CLIENT and _connected_now():
+		# A long frame means the page was frozen (screen locked); give queued packets a moment to land.
+		if delta > 1.0:
+			_last_packet = now
+		elif now - _last_packet > STALE_SECONDS:
+			_drop_and_reconnect("Connection stalled, reconnecting...")
+	if _reconnect_left > 0.0 and role == Role.OFFLINE:
+		_reconnect_left -= delta
+		_reconnect_t -= delta
+		if _reconnect_t <= 0.0:
+			_reconnect_t = RECONNECT_INTERVAL
+			join(host_address)
+		elif _reconnect_left <= 0.0:
+			status_text = "Lost connection to the host. Tap Retry to try again."
+			connection_lost.emit()
+
+
+func _connected_now() -> bool:
+	return multiplayer.multiplayer_peer != null and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
+
+
+func _drop_and_reconnect(text: String) -> void:
+	if peer:
+		peer.close()
+	multiplayer.multiplayer_peer = null
+	role = Role.OFFLINE
+	status_text = text
+	_reconnect_left = RECONNECT_GIVE_UP
+	_reconnect_t = 0.5
+	connection_lost.emit()
+	if get_tree().current_scene and get_tree().current_scene.name != "ClientLobby":
+		get_tree().change_scene_to_file("res://scenes/client_lobby.tscn")
 
 
 # Snapshots are frequent; roomy buffers stop a slow phone frame from dropping them.
@@ -146,6 +220,8 @@ func _on_peer_disconnected(id: int) -> void:
 	remote_players.erase(id)
 	if remote_inputs.has(id):
 		remote_inputs[id].net_clear()
+		remote_inputs.erase(id)
+	peer_tokens.erase(id)
 	_broadcast_lobby()
 
 
@@ -157,30 +233,73 @@ func _broadcast_lobby() -> void:
 
 func _on_connected() -> void:
 	status_text = "Connected"
+	_ever_connected = true
+	_reconnect_left = 0.0
+	_last_packet = Time.get_ticks_msec() / 1000.0
 	joined.emit()
-	submit_lobby.rpc_id(1, my_choice.team, my_choice.character, my_choice.ready)
+	hello.rpc_id(1, token, my_choice.team, my_choice.character, my_choice.ready)
 
 
 func _on_connection_failed() -> void:
-	status_text = "Couldn't reach the host. Is the game running on the PC?"
 	role = Role.OFFLINE
+	multiplayer.multiplayer_peer = null
+	if _ever_connected and _reconnect_left > 0.0:
+		status_text = "Reconnecting to the host..."
+	else:
+		status_text = "Couldn't reach the host. Is the game running on the PC?"
 	connection_lost.emit()
 
 
 func _on_server_disconnected() -> void:
-	status_text = "Lost connection to the host"
-	role = Role.OFFLINE
-	multiplayer.multiplayer_peer = null
-	connection_lost.emit()
-	if get_tree().current_scene and get_tree().current_scene.name != "ClientLobby":
-		get_tree().change_scene_to_file("res://scenes/client_lobby.tscn")
+	_drop_and_reconnect("Lost connection, reconnecting...")
+
+
+# Retry button: start over, keeping the token so a running match still recognises this phone.
+func retry() -> void:
+	_reconnect_left = 0.0
+	join(host_address if host_address != "" else web_host_address())
+
+
+@rpc("any_peer", "reliable")
+func hello(client_token: String, team: int, character: String, ready: bool) -> void:
+	if role != Role.HOST:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if not remote_players.has(id):
+		return
+	for other in peer_tokens.keys():
+		if peer_tokens[other] == client_token and other != id:
+			_on_peer_disconnected(other)
+			peer.disconnect_peer(other)
+	peer_tokens[id] = client_token
+	var seat: Dictionary = match_seats.get(client_token, {})
+	if seat.is_empty():
+		_apply_choice(id, team, character, ready)
+		return
+	remote_players[id] = seat.info.duplicate()
+	remote_players[id].ready = false
+	remote_inputs[id] = seat.input
+	seat.input.net_clear()
+	for c in match_configs:
+		if c.slot == seat.slot:
+			c.peer = id
+	_broadcast_lobby()
+	begin_match.rpc_id(id, match_configs, seat.slot)
 
 
 # Client leaving a match screen: go back to the lobby but stay connected.
 func leave() -> void:
 	my_slot = -1
 	my_choice.ready = false
+	if role == Role.CLIENT and _connected_now():
+		left_match.rpc_id(1)
 	send_choice()
+
+
+@rpc("any_peer", "reliable")
+func left_match() -> void:
+	if role == Role.HOST:
+		match_seats.erase(peer_tokens.get(multiplayer.get_remote_sender_id(), ""))
 
 
 func send_choice() -> void:
@@ -192,7 +311,10 @@ func send_choice() -> void:
 func submit_lobby(team: int, character: String, ready: bool) -> void:
 	if role != Role.HOST:
 		return
-	var id := multiplayer.get_remote_sender_id()
+	_apply_choice(multiplayer.get_remote_sender_id(), team, character, ready)
+
+
+func _apply_choice(id: int, team: int, character: String, ready: bool) -> void:
 	if not remote_players.has(id) or not Characters.CLASSES.has(character):
 		return
 	var p: Dictionary = remote_players[id]
@@ -202,14 +324,25 @@ func submit_lobby(team: int, character: String, ready: bool) -> void:
 	_broadcast_lobby()
 
 
+@rpc("authority", "unreliable")
+func ping() -> void:
+	_last_packet = Time.get_ticks_msec() / 1000.0
+
+
 @rpc("authority", "reliable")
 func lobby_state(players: Dictionary) -> void:
+	_last_packet = Time.get_ticks_msec() / 1000.0
 	remote_players = players
 	lobby_changed.emit()
 
 
 # Host: tell every client to load the match. configs include every player, local and remote.
 func start_remote_match(configs: Array) -> void:
+	match_configs = configs.duplicate(true)
+	match_seats.clear()
+	for c in configs:
+		if c.has("peer") and peer_tokens.has(c.peer):
+			match_seats[peer_tokens[c.peer]] = {"slot": c.slot, "info": remote_players[c.peer].duplicate(), "input": remote_inputs[c.peer]}
 	for c in configs:
 		if c.has("peer"):
 			begin_match.rpc_id(c.peer, configs, c.slot)
@@ -218,12 +351,15 @@ func start_remote_match(configs: Array) -> void:
 @rpc("authority", "reliable")
 func begin_match(configs: Array, slot: int) -> void:
 	my_slot = slot
+	_last_packet = Time.get_ticks_msec() / 1000.0
 	my_choice.ready = false
 	Game.player_configs = configs
 	get_tree().change_scene_to_file("res://scenes/match.tscn")
 
 
 func end_remote_match() -> void:
+	match_seats.clear()
+	match_configs = []
 	if role == Role.HOST and multiplayer.get_peers().size() > 0:
 		match_finished.rpc()
 	for id in remote_players:
@@ -248,6 +384,7 @@ func client_input(move: Vector2, yaw: float, pitch: float, held: int, pressed: i
 
 @rpc("authority", "unreliable_ordered")
 func snapshot(data: Array) -> void:
+	_last_packet = Time.get_ticks_msec() / 1000.0
 	var m := get_tree().current_scene
 	if m and m.has_method("apply_snapshot"):
 		m.apply_snapshot(data)
