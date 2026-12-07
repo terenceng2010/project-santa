@@ -1,0 +1,132 @@
+﻿class_name Hud
+extends Control
+
+var player: Player
+var game_match: Node
+
+var top_label: Label
+var hp_label: Label
+var weapon_label: Label
+var center_label: Label
+var prompt_label: Label
+var feed_label: Label
+var hp_bar: ProgressBar
+var _feed: Array = []
+
+
+func _ready() -> void:
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_label = _label(Control.PRESET_CENTER_TOP, 26, HORIZONTAL_ALIGNMENT_CENTER)
+	top_label.position.y = 8
+	hp_label = _label(Control.PRESET_BOTTOM_LEFT, 24, HORIZONTAL_ALIGNMENT_LEFT)
+	weapon_label = _label(Control.PRESET_BOTTOM_RIGHT, 22, HORIZONTAL_ALIGNMENT_RIGHT)
+	center_label = _label(Control.PRESET_CENTER, 28, HORIZONTAL_ALIGNMENT_CENTER)
+	center_label.position.y += 60
+	prompt_label = _label(Control.PRESET_CENTER_BOTTOM, 20, HORIZONTAL_ALIGNMENT_CENTER)
+	prompt_label.position.y -= 44
+	feed_label = _label(Control.PRESET_TOP_RIGHT, 16, HORIZONTAL_ALIGNMENT_RIGHT)
+	hp_bar = ProgressBar.new()
+	hp_bar.show_percentage = false
+	hp_bar.custom_minimum_size = Vector2(220, 14)
+	add_child(hp_bar)
+
+
+func _label(preset: int, font_size: int, align: HorizontalAlignment) -> Label:
+	var l := Label.new()
+	l.add_theme_font_size_override("font_size", font_size)
+	l.add_theme_color_override("font_outline_color", Color.BLACK)
+	l.add_theme_constant_override("outline_size", 6)
+	l.horizontal_alignment = align
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(l)
+	l.set_anchors_and_offsets_preset(preset, Control.PRESET_MODE_MINSIZE, 12)
+	match preset:
+		Control.PRESET_CENTER_TOP, Control.PRESET_CENTER:
+			l.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		Control.PRESET_CENTER_BOTTOM:
+			l.grow_horizontal = Control.GROW_DIRECTION_BOTH
+			l.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		Control.PRESET_TOP_RIGHT:
+			l.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		Control.PRESET_BOTTOM_RIGHT:
+			l.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+			l.grow_vertical = Control.GROW_DIRECTION_BEGIN
+		Control.PRESET_BOTTOM_LEFT:
+			l.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	return l
+
+
+func push_message(text: String) -> void:
+	_feed.append({"t": 5.0, "text": text})
+	if _feed.size() > 5:
+		_feed.pop_front()
+
+
+func _process(delta: float) -> void:
+	if player == null:
+		return
+	for f in _feed:
+		f.t -= delta
+	_feed = _feed.filter(func(f): return f.t > 0.0)
+	feed_label.text = "\n".join(_feed.map(func(f): return f.text))
+
+	var secs := int(ceil(game_match.time_left))
+	var scores: Array = game_match.scores()
+	top_label.text = "RED %d   %d:%02d   %d BLUE\nunder the tree: %d" % [scores[0], secs / 60, secs % 60, scores[1], game_match.presents_at_tree()]
+	var tc: Color = Game.TEAM_COLORS[player.team]
+	hp_label.text = "P%d %s  HP %d" % [player.slot + 1, player.stats.name, maxi(0, int(ceil(player.hp)))]
+	hp_label.add_theme_color_override("font_color", tc.lightened(0.4))
+	hp_bar.max_value = player.stats.hp
+	hp_bar.value = player.hp
+	hp_bar.position = Vector2(12, size.y - 70)
+
+	var ws: Array = player.weapons()
+	var parts: Array[String] = []
+	for i in ws.size():
+		var wn: String = Characters.WEAPONS[ws[i]].name
+		parts.append(("[%s]" % wn) if i == player.weapon_index else wn)
+	weapon_label.text = "  ".join(parts)
+	if not player.can_fire() and not player.dead:
+		weapon_label.text = "Weapons stowed" + (" (driving)" if player.is_driver else "")
+
+	if game_match.match_over:
+		center_label.text = game_match.result_text
+	elif player.dead:
+		center_label.text = "Splatted! Back in %d" % int(ceil(player.respawn_timer))
+	elif player.carrying:
+		center_label.text = "CARRYING A PRESENT\nGet it to your base!"
+	else:
+		center_label.text = ""
+
+	var prompt := ""
+	var key := player.input.interact_key_name()
+	if player.sleigh_partner:
+		prompt = "%s: leave sleigh" % key
+	elif game_match.find_sleigh_partner(player) != null:
+		prompt = "%s: form the sleigh!" % key
+	elif player.swimming:
+		prompt = "Swimming" + (" (fast!)" if player.char_id == "penguin" else "")
+	prompt_label.text = prompt
+	queue_redraw()
+
+
+func _draw() -> void:
+	if player == null:
+		return
+	if player.hurt_flash > 0.0:
+		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 0, 0, player.hurt_flash * 0.8))
+	if player.dead or player.is_driver:
+		return
+	var c := size * 0.5
+	var col := Color(1, 1, 1, 0.9)
+	var g := 4.0
+	var l := 9.0
+	draw_line(c + Vector2(-g - l, 0), c + Vector2(-g, 0), col, 2.0)
+	draw_line(c + Vector2(g, 0), c + Vector2(g + l, 0), col, 2.0)
+	draw_line(c + Vector2(0, -g - l), c + Vector2(0, -g), col, 2.0)
+	draw_line(c + Vector2(0, g), c + Vector2(0, g + l), col, 2.0)
+	if player.hit_marker > 0.0:
+		var hc := Color(1, 0.3, 0.2)
+		for s in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+			draw_line(c + s * 7.0, c + s * 15.0, hc, 3.0)

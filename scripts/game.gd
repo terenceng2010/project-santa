@@ -1,0 +1,48 @@
+﻿extends Node
+
+const MATCH_SECONDS := 300.0
+const CENTER_PRESENTS := 12
+const TEAM_COLORS: Array[Color] = [Color(0.9, 0.12, 0.12), Color(0.15, 0.4, 1.0)]
+const TEAM_NAMES: Array[String] = ["Red", "Blue"]
+const DEVICE_NAMES: Array[String] = [
+	"Keyboard left (WASD + mouse)",
+	"Keyboard right (IJKL + arrows)",
+	"Gamepad 1",
+	"Gamepad 2",
+]
+
+# Each entry: {slot:int, team:int, character:String, joy:int}
+var player_configs: Array = []
+var mouse_delta := Vector2.ZERO
+var wheel_steps := 0
+
+
+func start_match(configs: Array) -> void:
+	player_configs = configs
+	get_tree().change_scene_to_file("res://scenes/match.tscn")
+
+
+func back_to_menu() -> void:
+	get_tree().paused = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	get_tree().change_scene_to_file("res://scenes/menu.tscn")
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		mouse_delta += event.relative
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			wheel_steps += 1
+
+
+func take_mouse_delta() -> Vector2:
+	var d := mouse_delta
+	mouse_delta = Vector2.ZERO
+	return d
+
+
+func take_wheel() -> int:
+	var w := wheel_steps
+	wheel_steps = 0
+	return w

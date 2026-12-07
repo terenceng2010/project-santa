@@ -1,0 +1,51 @@
+class_name Projectile
+extends Node3D
+
+var shooter: Player
+var weapon: Dictionary
+var velocity := Vector3.ZERO
+var life := 4.0
+var game_match: Node
+
+
+func setup(p_shooter: Player, pos: Vector3, vel: Vector3, w: Dictionary, p_match: Node) -> void:
+	shooter = p_shooter
+	weapon = w
+	velocity = vel
+	game_match = p_match
+	position = pos
+	var mi := MeshInstance3D.new()
+	mi.mesh = ModelBuilder.sphere(w.get("size", 0.15))
+	mi.material_override = ModelBuilder.mat(w.color, 0.3)
+	add_child(mi)
+
+
+func _physics_process(delta: float) -> void:
+	life -= delta
+	if life <= 0.0:
+		queue_free()
+		return
+	velocity.y -= float(weapon.get("gravity", 0.0)) * delta
+	var from := global_position
+	var to := from + velocity * delta
+	var excludes: Array[RID] = []
+	if is_instance_valid(shooter):
+		excludes.append(shooter.get_rid())
+		if shooter.sleigh_partner:
+			excludes.append(shooter.sleigh_partner.get_rid())
+	var q := PhysicsRayQueryParameters3D.create(from, to, 3, excludes)
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	if hit:
+		_impact(hit.position, hit.collider)
+		return
+	global_position = to
+
+
+func _impact(pos: Vector3, collider: Object) -> void:
+	var splash := float(weapon.get("splash", 0.0))
+	if splash > 0.0:
+		game_match.splash(pos, splash, weapon.damage, shooter)
+	elif collider is Player and collider.team != shooter.team:
+		collider.take_damage(weapon.damage, shooter)
+	game_match.spawn_puff(pos, weapon.color, maxf(splash, 0.5))
+	queue_free()
