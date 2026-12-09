@@ -118,7 +118,7 @@ func _update_fish(delta: float) -> void:
 				f.active = true
 			continue
 		for p in m.players:
-			if p.dead or not racers.has(p.slot):
+			if p.dead or not racers.has(p.slot) or f.taken.has(p.slot):
 				continue
 			if p.center().distance_squared_to(f.global_position) < Fish.RADIUS * Fish.RADIUS:
 				_collect(p, f)
@@ -134,9 +134,32 @@ func _collect(p: Player, f: Fish) -> void:
 	r.combo_t = clock
 	var pts := f.points() * combo_mult(r.combo)
 	r.fish += pts
+	f.taken[p.slot] = true
+	_mark_spent()
 	f.active = false
 	f.timer = Fish.RESPAWN
 	p._sfx("jingle", 1.6 if f.golden else 2.0, -6.0 if f.golden else -10.0)
+
+
+# The one player watching this screen (a phone or browser, or a lone player on the PC), or -1
+# when several share the screen.
+func _viewer_slot() -> int:
+	if m.own_player:
+		return m.own_player.slot
+	var slot := -1
+	for p in m.players:
+		if p.camera:
+			if slot >= 0:
+				return -1
+			slot = p.slot
+	return slot
+
+
+# Fish the watching player already took are hidden for them.
+func _mark_spent() -> void:
+	var v := _viewer_slot()
+	for f in fish:
+		f.spent_here = v >= 0 and f.taken.has(v)
 
 
 static func combo_mult(combo: int) -> int:
@@ -311,7 +334,12 @@ func net_state() -> Array:
 	var rs := []
 	for slot in racers:
 		var r: Dictionary = racers[slot]
-		rs.append([slot, r.progress, r.fish, r.combo, r.finish, r.combo_t])
+		var taken := PackedByteArray()
+		taken.resize((fish.size() + 7) / 8)
+		for k in fish.size():
+			if fish[k].taken.has(slot):
+				taken[k / 8] |= 1 << (k % 8)
+		rs.append([slot, r.progress, r.fish, r.combo, r.finish, r.combo_t, taken])
 	return [phase, clock, first_finish, bits, rs, done_at]
 
 
@@ -339,5 +367,11 @@ func net_apply(d: Array) -> void:
 		r.combo = e[3]
 		r.finish = e[4]
 		r.combo_t = e[5]
+		if e.size() > 6:
+			var taken: PackedByteArray = e[6]
+			for k in mini(fish.size(), taken.size() * 8):
+				if (taken[k / 8] >> (k % 8)) & 1 == 1:
+					fish[k].taken[slot] = true
+	_mark_spent()
 	if phase == Phase.DONE and was != Phase.DONE:
 		track.set_board(order_text(), fish_text())

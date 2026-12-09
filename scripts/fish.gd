@@ -5,13 +5,18 @@ extends Node3D
 # Small ones are 10 points; big ones (with a sparkle, on the risky lines) are 50.
 
 const RADIUS := 1.7
-const RESPAWN := 8.0
+# Back quickly so everyone gets a go, but each player can take a given fish only once per race.
+const RESPAWN := 1.5
 
 static var _meshes := {}
 static var _mats := {}
 
 var golden := false
 var active := true
+# Slots of the players who already took this fish.
+var taken := {}
+# Hidden on this screen because the one player watching it already took this fish.
+var spent_here := false
 var timer := 0.0
 var _spin: Node3D
 var _t := 0.0
@@ -107,7 +112,7 @@ func points() -> int:
 
 func _process(delta: float) -> void:
 	_t += delta
-	visible = active
+	visible = active and not spent_here
 	if active:
 		_spin.rotation.y = _t * 2.2
 		_spin.position.y = sin(_t * 3.0) * 0.15

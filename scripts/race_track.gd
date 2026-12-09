@@ -62,7 +62,7 @@ const RAMP_HW := 2.3
 const CAVE_FROM := 17
 const CAVE_TO := 19
 const CAVE_DIVE := 16.0
-const CAVE_EXIT := 12.0
+const CAVE_EXIT := 22.0
 const CAVE_HW := 1.875
 const CAVE_FLOOR := -7.0
 const CAVE_CEIL := -3.6
@@ -308,7 +308,10 @@ func cave_lat(i: int) -> float:
 func cave_floor(i: int) -> float:
 	if i < cave_exit:
 		return CAVE_FLOOR
-	return lerpf(CAVE_FLOOR, -2.4, smoothstep(float(cave_exit), float(cave_end), float(i)))
+	# The exit pool's floor rises in a long even slope that comes out flush with the road, so a
+	# swimmer just carries on up it and out instead of having to jump.
+	var t := clampf(float(i - cave_exit) / float(cave_end - cave_exit), 0.0, 1.0)
+	return lerpf(CAVE_FLOOR, -0.02, t)
 
 
 # Is p inside the cave tube or its exit pool? Returns the height of the water there, or -INF.
@@ -1084,6 +1087,9 @@ func _terrain() -> void:
 		cs.append(i)
 	_t_h.resize(_t_size.x * _t_size.y)
 	_t_d.resize(_t_size.x * _t_size.y)
+	var end_p := pos[pos.size() - 1]
+	var end_f := Vector3(fwd[pos.size() - 1].x, 0.0, fwd[pos.size() - 1].z).normalized()
+	var end_r := Vector3(right[pos.size() - 1].x, 0.0, right[pos.size() - 1].z).normalized()
 	for gz in _t_size.y:
 		for gx in _t_size.x:
 			var x := lo.x + gx * TERRAIN_STEP
@@ -1126,8 +1132,15 @@ func _terrain() -> void:
 					h = maxf(h, pos[near].y + _terrain_offset(near))
 				else:
 					h = minf(h, road - 2.0)
+			# Keep the ground (and the trees) out of the winter house past the end of the square.
+			var hl := Vector3(x, 0.0, z) - Vector3(end_p.x, 0.0, end_p.z)
+			var along := hl.dot(end_f)
+			var across := absf(hl.dot(end_r))
+			var in_house := along > -2.0 and along < HOUSE_D + 12.0 and across < HOUSE_HW + 12.0
+			if in_house:
+				h = minf(h, end_p.y - 1.5)
 			_t_h[gz * _t_size.x + gx] = h
-			_t_d[gz * _t_size.x + gx] = d - edge
+			_t_d[gz * _t_size.x + gx] = -1.0 if in_house else d - edge
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var snow := Color(0.92, 0.94, 1.0)
@@ -1704,6 +1717,9 @@ func _winter_house() -> void:
 		var c := Vector3(side * 3.6, 0, -18.5)
 		_hbox(Vector3(1.0, 0.5, 2.6), c + Vector3(0, 0.25, 0), Color(0.5, 0.08, 0.1))
 		_hbox(Vector3(0.3, 0.9, 2.6), c + Vector3(side * 0.5, 0.75, 0), Color(0.45, 0.07, 0.09), false)
+	# Two armchairs pulled up to the fire.
+	_armchair(Vector3(-1.5, 0, -17.6), -20.0)
+	_armchair(Vector3(1.5, 0, -17.6), 20.0)
 	_board(Vector3(-1.2, STOREY + 3.6, GALLERY_Z + 0.2))
 	_leds(rise)
 	var l := OmniLight3D.new()
@@ -2019,3 +2035,31 @@ func _leds(rise: float) -> void:
 		tw.tween_property(m, "emission_energy_multiplier", 0.6, 0.8)
 		tw.tween_property(m, "emission_energy_multiplier", 3.0, 0.8)
 		tw.tween_interval((3 - c) * 0.4)
+
+
+# A wingback armchair facing the fire (local -Z). yaw in degrees, turned in towards the hearth.
+func _armchair(at: Vector3, yaw: float) -> void:
+	var c := StaticBody3D.new()
+	c.position = at
+	c.rotation_degrees.y = yaw
+	_house.add_child(c)
+	var cs := CollisionShape3D.new()
+	var sh := BoxShape3D.new()
+	sh.size = Vector3(1.2, 1.0, 1.1)
+	cs.shape = sh
+	cs.position.y = 0.5
+	c.add_child(cs)
+	var cloth := Color(0.16, 0.32, 0.22)
+	var wood := Color(0.3, 0.18, 0.1)
+	ModelBuilder.part(c, ModelBuilder.box(Vector3(1.0, 0.4, 0.95)), Vector3(0, 0.35, 0), cloth)
+	ModelBuilder.part(c, ModelBuilder.box(Vector3(0.9, 0.14, 0.8)), Vector3(0, 0.62, -0.05), cloth.lightened(0.15))
+	ModelBuilder.part(c, ModelBuilder.box(Vector3(1.2, 1.25, 0.25)), Vector3(0, 0.85, 0.48), cloth)
+	for side: float in [-1.0, 1.0]:
+		ModelBuilder.part(c, ModelBuilder.box(Vector3(0.2, 0.42, 0.95)), Vector3(side * 0.55, 0.72, 0), cloth.darkened(0.1))
+		ModelBuilder.part(c, ModelBuilder.box(Vector3(0.22, 0.6, 0.3)), Vector3(side * 0.55, 1.2, 0.35), cloth)
+		for z in [-0.38, 0.38]:
+			ModelBuilder.part(c, ModelBuilder.box(Vector3(0.08, 0.16, 0.08)), Vector3(side * 0.45, 0.08, z), wood)
+	# A cushion and a mug on the arm.
+	ModelBuilder.part(c, ModelBuilder.box(Vector3(0.45, 0.4, 0.12)), Vector3(0, 0.95, 0.3), Color(0.7, 0.12, 0.12), Vector3(-12, 0, 0))
+	ModelBuilder.part(c, ModelBuilder.cyl(0.07, 0.12), Vector3(0.55, 1.0, -0.2), Color(0.95, 0.95, 0.95))
+	ModelBuilder.part(c, ModelBuilder.cyl(0.062, 0.01), Vector3(0.55, 1.06, -0.2), Color(0.3, 0.16, 0.08))

@@ -119,6 +119,22 @@ func _run() -> void:
 	var recs := {"times": [{"name": "P1 Penguin", "time": 61.25}], "fish": [{"name": "P3 Elf", "fish": 420}]}
 	check(RaceMode.records_text(recs) == "Track record: P1 Penguin 1:01.2     Most fish: P3 Elf 420", "records line for the lobby")
 	print(m.result_text)
+	# Fish: back fast, but each player takes a given fish only once.
+	var f: Fish = m.race.fish[5]
+	f.taken.clear()
+	f.active = true
+	var pa: Player = m.players[0]
+	var pb: Player = m.players[1]
+	pa.global_position = f.global_position - (pa.center() - pa.global_position)
+	m.race._update_fish(0.016)
+	check(not f.active and f.taken.has(pa.slot), "a fish is taken")
+	m.race._update_fish(Fish.RESPAWN + 0.1)
+	check(f.active, "and back %.1f s later" % Fish.RESPAWN)
+	m.race._update_fish(0.016)
+	check(f.active, "the same player can't take it twice")
+	pb.global_position = f.global_position - (pb.center() - pb.global_position)
+	m.race._update_fish(0.016)
+	check(not f.active and f.taken.has(pb.slot), "but someone else can")
 	m.queue_free()
 	await frames(2)
 	await _cave_run()
@@ -156,14 +172,15 @@ func _cave_run() -> void:
 		p.yaw = atan2(-to.x, -to.z)
 		p.pitch = clampf(atan2(to.y, Vector2(to.x, to.z).length()), -0.8, 0.8)
 		p.input.forced["move"] = Vector2(0, 1)
-		p.input.forced["jump"] = i >= track.cave_end - 3 and t % 20 < 10
+		# No jumping: the exit pool slopes up to the road.
+		p.input.forced["jump"] = false
 		deepest = minf(deepest, p.global_position.y - track.pos[i].y)
 		await get_tree().physics_frame
 		t += 1
 	var secs := t / 60.0
 	var metres := (track.cave_end - start) * RaceTrack.STEP
 	print("cave run: %.1f s for %.0f m (%.1f m/s), deepest %.1f m, dead %s" % [secs, metres, metres / secs, deepest, p.dead])
-	check(not p.dead and t < 60 * 30, "penguin swims the cave and comes out at the ski jump")
+	check(not p.dead and t < 60 * 30, "penguin swims the cave and walks out up the slope at the ski jump, no jump needed")
 	check(deepest < -4.0, "it really went under the hairpins")
 	check(m.race.racers[0].fish > 0, "and picked up cave fish (%d)" % m.race.racers[0].fish)
 	m.queue_free()
