@@ -46,7 +46,7 @@ func setup(p_match: Node, p_track: RaceTrack) -> void:
 
 
 func add_racer(p: Player) -> void:
-	racers[p.slot] = {"progress": 0, "fish": 0, "combo": 0, "combo_t": -10.0, "finish": -1.0, "name": "P%d %s" % [p.slot + 1, p.stats.name]}
+	racers[p.slot] = {"progress": 0, "fish": 0, "combo": 0, "combo_t": -10.0, "finish": -1.0, "name": p.full_label()}
 	p.checkpoint_sample = 0
 
 
@@ -310,19 +310,6 @@ func _save_records() -> void:
 		f.store_string(JSON.stringify(records, "  "))
 
 
-static func records_text(recs: Dictionary) -> String:
-	var t: Array = recs.get("times", [])
-	var fz: Array = recs.get("fish", [])
-	if t.is_empty() and fz.is_empty():
-		return "No Penguin Run records yet."
-	var parts: Array[String] = []
-	if not t.is_empty():
-		parts.append("Track record: %s %s" % [t[0].name, time_text(t[0].time)])
-	if not fz.is_empty():
-		parts.append("Most fish: %s %d" % [fz[0].name, int(fz[0].fish)])
-	return "     ".join(parts)
-
-
 # --- Network (host -> clients) ----------------------------------------------------------------
 
 func net_state() -> Array:
@@ -360,7 +347,7 @@ func net_apply(d: Array) -> void:
 		var slot: int = e[0]
 		if not racers.has(slot):
 			var p: Player = m.by_slot.get(slot)
-			racers[slot] = {"progress": 0, "fish": 0, "combo": 0, "combo_t": -10.0, "finish": -1.0, "name": "P%d %s" % [slot + 1, p.stats.name if p else "?"]}
+			racers[slot] = {"progress": 0, "fish": 0, "combo": 0, "combo_t": -10.0, "finish": -1.0, "name": p.full_label() if p else "P%d" % (slot + 1)}
 		var r: Dictionary = racers[slot]
 		r.progress = e[1]
 		r.fish = e[2]

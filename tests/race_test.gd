@@ -116,9 +116,11 @@ func _run() -> void:
 	await frames(120)
 	var p0: Player = m.players[3]
 	check(p0.global_position.y > house_y - 2.0 and not p0.dead, "racers stay on their feet in the winter house")
-	var recs := {"times": [{"name": "P1 Penguin", "time": 61.25}], "fish": [{"name": "P3 Elf", "fish": 420}]}
-	check(RaceMode.records_text(recs) == "Track record: P1 Penguin 1:01.2     Most fish: P3 Elf 420", "records line for the lobby")
 	print(m.result_text)
+	var named: Player = m.players[0]
+	named.display_name = "Terence"
+	check(named.full_label() == "Terence (Penguin)" and m.players[1].full_label() == "P2 Reindeer", "boards name players with their class")
+	named.display_name = ""
 	# Fish: back fast, but each player takes a given fish only once.
 	var f: Fish = m.race.fish[5]
 	f.taken.clear()

@@ -677,7 +677,7 @@ func on_player_died(p: Player, killer: Player) -> void:
 
 
 func _feed_name(p: Player) -> String:
-	return p.label() if p.display_name == "" else "%s (%s)" % [p.display_name, p.stats.name]
+	return p.full_label()
 
 
 func announce(text: String) -> void:

@@ -86,13 +86,13 @@ func _build_layout() -> void:
 	v.offset_right = -40
 	v.offset_top = 24
 	v.offset_bottom = -20
-	v.add_theme_constant_override("separation", 16)
+	v.add_theme_constant_override("separation", 8)
 	add_child(v)
 
 	var title := Label.new()
 	title.text = "PROJECT SANTA"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 64)
+	title.add_theme_font_size_override("font_size", 52)
 	title.add_theme_color_override("font_color", Color(1, 0.86, 0.45))
 	title.add_theme_color_override("font_outline_color", Color(0.5, 0.05, 0.05))
 	title.add_theme_constant_override("outline_size", 10)
@@ -104,17 +104,20 @@ func _build_layout() -> void:
 	map_button.add_theme_font_size_override("font_size", 26)
 	map_button.add_theme_color_override("font_color", Color(0.6, 0.95, 1.0))
 	map_button.add_theme_color_override("font_hover_color", Color(0.8, 1.0, 1.0))
-	map_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	map_button.pressed.connect(_cycle_map)
-	v.add_child(map_button)
+	# Map and name tags share one line to leave room for the player cards.
+	var options := HBoxContainer.new()
+	options.alignment = BoxContainer.ALIGNMENT_CENTER
+	options.add_theme_constant_override("separation", 36)
+	v.add_child(options)
+	options.add_child(map_button)
 	tags_button = Button.new()
 	tags_button.flat = true
 	tags_button.focus_mode = Control.FOCUS_NONE
 	tags_button.add_theme_font_size_override("font_size", 20)
 	tags_button.add_theme_color_override("font_color", Color(0.8, 0.86, 1))
-	tags_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	tags_button.pressed.connect(_toggle_tags)
-	v.add_child(tags_button)
+	options.add_child(tags_button)
 	sub_label = Label.new()
 	sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub_label.add_theme_font_size_override("font_size", 20)
@@ -142,13 +145,18 @@ func _build_layout() -> void:
 	footer.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	footer.add_theme_font_size_override("font_size", 22)
 	v.add_child(footer)
+	# Tucked in the bottom-right corner rather than taking a row of its own.
 	var debug := Button.new()
 	debug.text = "Debug setup (F1)"
 	debug.flat = true
 	debug.add_theme_color_override("font_color", Color(0.5, 0.55, 0.7))
-	debug.size_flags_horizontal = Control.SIZE_SHRINK_END
+	debug.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	debug.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	debug.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	debug.offset_right = -12
+	debug.offset_bottom = -6
 	debug.pressed.connect(_open_debug)
-	v.add_child(debug)
+	add_child(debug)
 
 	countdown_label = Label.new()
 	countdown_label.set_anchors_preset(Control.PRESET_CENTER)
@@ -196,7 +204,7 @@ func _build_card(i: int) -> Dictionary:
 
 	var holder := SubViewportContainer.new()
 	holder.stretch = true
-	holder.custom_minimum_size = Vector2(0, 300)
+	holder.custom_minimum_size = Vector2(0, 230)
 	holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	v.add_child(holder)
 	var sv := SubViewport.new()
@@ -485,13 +493,11 @@ func _toggle_tags() -> void:
 
 
 func _refresh_map() -> void:
-	tags_button.text = "Name tags over players: %s     N to change" % ("ON" if Game.name_tags else "OFF")
+	tags_button.text = "Name tags: %s  (N)" % ("ON" if Game.name_tags else "OFF")
 	var info := Game.map_info()
 	var mode := "Downhill Race" if info.mode == "race" else "Present Heist"
-	map_button.text = "<  Map: %s  (%s)  >     Tab / Select to change" % [info.name, mode]
+	map_button.text = "<  Map: %s  (%s)  >   Tab / Select" % [info.name, mode]
 	sub_label.text = info.blurb
-	if info.mode == "race":
-		sub_label.text += "\n" + RaceMode.records_text(RaceMode.load_records())
 	for i in cards.size():
 		_update_card(i)
 

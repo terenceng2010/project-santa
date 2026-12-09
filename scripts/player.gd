@@ -142,6 +142,11 @@ const UNSEEN_VIEW_BIT := 1 << 18
 const ALL_VIEW_BITS := (0xFF << 9) | UNSEEN_VIEW_BIT
 
 
+# Name and class, for boards and the kill feed: "Terence (Penguin)", or "P1 Penguin" with no name.
+func full_label() -> String:
+	return label() if display_name == "" else "%s (%s)" % [display_name, stats.name]
+
+
 func label() -> String:
 	if display_name != "":
 		return display_name
