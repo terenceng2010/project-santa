@@ -19,6 +19,8 @@ var preview_root: Node3D
 var _model: Node3D
 var _model_key := ""
 var _t := 0.0
+# Sends the name shortly after typing stops, so nobody has to press Enter.
+var _name_t := -1.0
 
 
 func _ready() -> void:
@@ -108,6 +110,7 @@ func _build_ui() -> void:
 	name_edit = _line_edit(Net.my_name, "Your name", Net.NAME_MAX)
 	name_edit.text_submitted.connect(func(_t): name_edit.release_focus())
 	name_edit.focus_exited.connect(_name_changed)
+	name_edit.text_changed.connect(func(_t): _name_t = 0.6)
 	name_edit.gui_input.connect(_prompt_on_touch.bind(name_edit, "Your name"))
 	name_row.add_child(name_edit)
 	code_row = HBoxContainer.new()
@@ -225,6 +228,7 @@ func _name_changed() -> void:
 
 
 func _cycle(dir: int) -> void:
+	_name_changed()
 	if Net.my_choice.ready:
 		return
 	var i := Characters.ORDER.find(Net.my_choice.character)
@@ -234,6 +238,7 @@ func _cycle(dir: int) -> void:
 
 
 func _set_team(t: int) -> void:
+	_name_changed()
 	if Net.my_choice.ready:
 		return
 	Net.my_choice.team = t
@@ -242,6 +247,7 @@ func _set_team(t: int) -> void:
 
 
 func _toggle_ready() -> void:
+	_name_changed()
 	Net.my_choice.ready = not Net.my_choice.ready
 	Net.send_choice()
 	_refresh()
@@ -253,6 +259,9 @@ func _connected() -> bool:
 
 
 func _refresh() -> void:
+	# A lobby update can land after this screen has been swapped out for the match.
+	if not is_inside_tree():
+		return
 	var c: Dictionary = Characters.CLASSES[Net.my_choice.character]
 	var ready: bool = Net.my_choice.ready
 	name_label.text = c.name
@@ -315,6 +324,10 @@ func _iphone_in_browser() -> bool:
 
 func _process(delta: float) -> void:
 	_t += delta
+	if _name_t > 0.0:
+		_name_t -= delta
+		if _name_t <= 0.0:
+			_name_changed()
 	if _model:
 		_model.rotation.y = _t * 0.7
 	status.modulate.a = 1.0 if _connected() else 0.6 + 0.4 * absf(sin(_t * 3.0))

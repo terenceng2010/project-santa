@@ -55,6 +55,7 @@ var public_url := ""
 var token := ""
 var refused := false
 var _ever_connected := false
+var _first_tries := 0
 var _reconnect_left := 0.0
 var _reconnect_t := 0.0
 var _last_packet := 0.0
@@ -514,6 +515,7 @@ func ping_req(client_ms: int, last_rtt: int) -> void:
 func _on_connected() -> void:
 	status_text = "Connected"
 	_ever_connected = true
+	_first_tries = 0
 	_reconnect_left = 0.0
 	_last_packet = Time.get_ticks_msec() / 1000.0
 	_clock_samples.clear()
@@ -527,6 +529,14 @@ func _on_connection_failed() -> void:
 	multiplayer.multiplayer_peer = null
 	if _ever_connected and _reconnect_left > 0.0:
 		status_text = "Reconnecting to the host..."
+	elif _first_tries < 3:
+		# A freshly reloaded page can catch the server still closing its old connection; try again.
+		_first_tries += 1
+		status_text = "Connecting..."
+		get_tree().create_timer(1.0).timeout.connect(func():
+			if role == Role.OFFLINE and not refused:
+				join(host_address))
+		return
 	else:
 		status_text = "Couldn't reach the game server. Is it running?"
 	connection_lost.emit()

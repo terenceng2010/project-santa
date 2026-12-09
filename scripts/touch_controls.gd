@@ -21,7 +21,7 @@ static func wanted() -> bool:
 	if OS.has_feature("web"):
 		# A touchscreen laptop still has a mouse as its main pointer, so it gets mouse and keyboard.
 		# Phones and tablets report a coarse main pointer. A first tap still switches to touch.
-		return JavaScriptBridge.eval("window.matchMedia && matchMedia('(pointer: coarse)').matches", true) == true
+		return bool(JavaScriptBridge.eval("!!(window.matchMedia && matchMedia('(pointer: coarse)').matches)", true))
 	return DisplayServer.is_touchscreen_available()
 
 
