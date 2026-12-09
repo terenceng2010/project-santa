@@ -25,6 +25,10 @@ func _run() -> void:
 		await get_tree().physics_frame
 	var ok: bool = m.players.size() == COUNT and m.by_slot.size() == COUNT
 	print(("PASS " if ok else "FAIL ") + "match spawns %d players" % COUNT)
+	# What one snapshot costs on the wire, to keep an eye on bandwidth for internet play.
+	var snap_bytes := var_to_bytes(m.build_snapshot()).size()
+	var per_client := snap_bytes * Net.SNAPSHOT_RATE / 1024.0
+	print(("PASS " if per_client < 200.0 else "FAIL ") + "snapshot for %d players is %d bytes (%.0f KB/s per client)" % [COUNT, snap_bytes, per_client])
 	failures += 0 if ok else 1
 	var local: Player = m.by_slot[0]
 	var far: Player = m.by_slot[COUNT + 1]

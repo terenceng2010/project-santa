@@ -15,6 +15,7 @@ var countdown := -1.0
 var _t := 0.0
 var sub_label: Label
 var map_button: Button
+var tags_button: Button
 
 
 func _ready() -> void:
@@ -105,6 +106,14 @@ func _build_layout() -> void:
 	map_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	map_button.pressed.connect(_cycle_map)
 	v.add_child(map_button)
+	tags_button = Button.new()
+	tags_button.flat = true
+	tags_button.focus_mode = Control.FOCUS_NONE
+	tags_button.add_theme_font_size_override("font_size", 20)
+	tags_button.add_theme_color_override("font_color", Color(0.8, 0.86, 1))
+	tags_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	tags_button.pressed.connect(_toggle_tags)
+	v.add_child(tags_button)
 	sub_label = Label.new()
 	sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub_label.add_theme_font_size_override("font_size", 20)
@@ -363,6 +372,8 @@ func _update_phones() -> void:
 		lines.append("Phones: export the web build first (see README), then open %s" % url)
 	else:
 		lines.append("Phones join at  %s" % url)
+	if Net.public_url != "":
+		lines.append("Friends online join at  %s" % Net.public_url)
 	var parts: Array[String] = []
 	for id in Net.remote_players:
 		var p: Dictionary = Net.remote_players[id]
@@ -400,11 +411,13 @@ func _update_start(delta: float) -> void:
 		if ceili(countdown) != before and countdown > 0.0:
 			Sfx.play("hit", 1.5, -2.0)
 		countdown_label.text = str(maxi(1, ceili(countdown)))
+		Net.set_lobby_info("countdown", maxi(1, ceili(countdown)))
 		if countdown <= 0.0:
 			_start()
 	else:
 		countdown = -1.0
 		countdown_label.text = ""
+		Net.set_lobby_info("countdown", -1)
 
 
 func _start() -> void:
@@ -428,9 +441,10 @@ func _start() -> void:
 			free.append(next_slot)
 			next_slot += 1
 		var p: Dictionary = Net.remote_players[id]
-		configs.append({"slot": free.pop_front(), "team": p.team, "character": p.character, "joy": -1, "peer": id})
+		configs.append({"slot": free.pop_front(), "team": p.team, "character": p.character, "joy": -1, "peer": id, "name": p.name})
 	for c in configs:
 		c.map = Game.map_id
+		c.tags = Game.name_tags
 	set_process(false)
 	Net.start_remote_match(configs)
 	Game.start_match(configs)
@@ -445,7 +459,14 @@ func _cycle_map() -> void:
 	_refresh_map()
 
 
+func _toggle_tags() -> void:
+	Net.set_name_tags(not Game.name_tags)
+	Sfx.play("jingle", 1.3, -8.0)
+	_refresh_map()
+
+
 func _refresh_map() -> void:
+	tags_button.text = "Name tags over players: %s     N to change" % ("ON" if Game.name_tags else "OFF")
 	var info := Game.map_info()
 	var mode := "Downhill Race" if info.mode == "race" else "Present Heist"
 	map_button.text = "<  Map: %s  (%s)  >     Tab / Select to change" % [info.name, mode]
@@ -465,5 +486,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_open_debug()
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB:
 		_cycle_map()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_N:
+		_toggle_tags()
 	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_BACK:
 		_cycle_map()

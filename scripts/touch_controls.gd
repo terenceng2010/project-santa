@@ -16,11 +16,13 @@ var _drawn_zoom := false
 
 
 static func wanted() -> bool:
-	if DisplayServer.is_touchscreen_available() or OS.has_feature("web_android") or OS.has_feature("web_ios"):
+	if OS.has_feature("web_android") or OS.has_feature("web_ios"):
 		return true
 	if OS.has_feature("web"):
-		return JavaScriptBridge.eval("navigator.maxTouchPoints > 0 || 'ontouchstart' in window", true) == true
-	return false
+		# A touchscreen laptop still has a mouse as its main pointer, so it gets mouse and keyboard.
+		# Phones and tablets report a coarse main pointer. A first tap still switches to touch.
+		return bool(JavaScriptBridge.eval("!!(window.matchMedia && matchMedia('(pointer: coarse)').matches)", true))
+	return DisplayServer.is_touchscreen_available()
 
 
 func _ready() -> void:

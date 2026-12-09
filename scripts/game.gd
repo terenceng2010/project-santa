@@ -24,6 +24,8 @@ var player_configs: Array = []
 var lobby_state := {}
 var menu_scene := "res://scenes/lobby.tscn"
 var map_id := "lake"
+# Names floating over everyone's heads. The host sets it in the lobby; it rides in the match configs.
+var name_tags := true
 var mouse_delta := Vector2.ZERO
 var wheel_steps := 0
 
@@ -43,6 +45,8 @@ func cycle_map(dir := 1) -> void:
 
 func start_match(configs: Array) -> void:
 	player_configs = configs
+	if not configs.is_empty():
+		name_tags = bool(configs[0].get("tags", true))
 	get_tree().change_scene_to_file("res://scenes/match.tscn")
 
 

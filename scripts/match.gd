@@ -34,6 +34,11 @@ var tv_messages: Array[String] = []
 var own_player: Player
 var client_input: PlayerInput
 var _proj_visuals := {}
+# Client prediction: commands sent but not yet confirmed by a snapshot, as [seq, move, yaw, pitch, held, pressed].
+var pending_cmds: Array = []
+var last_correction := 0.0
+# Dedicated server: how long the match has had nobody connected.
+var _empty_t := 0.0
 
 
 func _ready() -> void:
@@ -77,9 +82,6 @@ func _ready() -> void:
 
 
 
-func _process(_delta: float) -> void:
-	if race:
-		_follow_leader()
 
 
 # Race: the TV overview (and the spare split-screen cell) chase whoever is in front.
@@ -157,6 +159,7 @@ func _build_viewports(configs: Array) -> void:
 				inp = PlayerInput.new()
 				inp.kind = PlayerInput.Kind.NET
 			var rp := Player.new()
+			rp.display_name = c.get("name", "")
 			rp.setup(c.slot, c.team, c.character, inp, self, world)
 			arena.add_child(rp)
 			rp.place_at_spawn()
@@ -172,6 +175,7 @@ func _build_viewports(configs: Array) -> void:
 
 		var p := Player.new()
 		p.view_index = c.slot
+		p.display_name = c.get("name", "")
 		p.setup(c.slot, c.team, c.character, PlayerInput.for_slot(c.slot, c.joy), self, world)
 		p.camera = cam
 		arena.add_child(p)
@@ -257,6 +261,8 @@ func _update_tv_label() -> void:
 	var url := Net.join_url()
 	if url != "" and not match_over:
 		lines.append("Phones: %s" % url)
+	if Net.public_url != "" and not match_over:
+		lines.append("Online: %s" % Net.public_url)
 	tv_label.text = "\n".join(lines)
 
 
@@ -277,10 +283,17 @@ func _build_client_view(configs: Array) -> void:
 			inp.kind = PlayerInput.Kind.NET
 		else:
 			p.view_index = 0
+		p.display_name = c.get("name", "")
 		p.setup(c.slot, c.team, c.character, inp, self, world)
 		p.puppet = true
 		p.collision_layer = 0
 		p.collision_mask = 0
+		if mine:
+			# My own player walks into the world locally (prediction), so it needs the world's collision.
+			p.predicted = true
+			p.collision_mask = 1
+			p.pred_input = PlayerInput.new()
+			p.pred_input.kind = PlayerInput.Kind.NET
 		arena.add_child(p)
 		p.place_at_spawn()
 		p.net_target = p.global_position
@@ -326,7 +339,22 @@ func _client_tick(delta: float) -> void:
 	var masks := client_input.button_masks()
 	if client_input.wheel_switch():
 		masks.y |= 1 << Net.BUTTONS.find("switch")
-	Net.client_input.rpc_id(1, client_input.move(), own_player.yaw, own_player.pitch, masks.x, masks.y)
+	Net.input_seq += 1
+	var view_ms := int(Net.host_now_ms() - Net.interp_delay_ms()) if Net.clock_ready() else 0
+	var cmd := [Net.input_seq, client_input.move(), own_player.yaw, own_player.pitch, masks.x, masks.y]
+	Net.send_input(cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], cmd[5], view_ms)
+	# Move my own player now instead of waiting for the host; snapshots correct it later.
+	own_player.apply_pending_reconcile()
+	if own_player.can_predict() and own_player._pred_active:
+		feed_prediction(cmd)
+		own_player.predict_step(delta, false)
+		pending_cmds.append(cmd)
+		if pending_cmds.size() > 180:
+			pending_cmds.pop_front()
+
+
+func feed_prediction(cmd: Array) -> void:
+	own_player.pred_input.net_apply(cmd[1], cmd[2], cmd[3], cmd[4], cmd[5])
 
 
 func build_snapshot() -> Array:
@@ -339,10 +367,10 @@ func build_snapshot() -> Array:
 	var projs := []
 	projectiles = projectiles.filter(func(x): return is_instance_valid(x))
 	for pj in projectiles:
-		projs.append([pj.net_id, pj.global_position, pj.velocity, pj.weapon.color, float(pj.weapon.get("size", 0.15)), pj.weapon.get("shape", "")])
-	var snap := [time_left, match_over, result_text, ps, prs, projs, _net_events, bells.map(func(b): return b.active)]
-	# Index 8 is kept free for the online-play branch (host clock); race data rides at 9.
-	snap.append(null)
+		projs.append([pj.net_id, pj.global_position, pj.velocity, pj.weapon.color, float(pj.weapon.get("size", 0.15)), pj.weapon.get("shape", ""), float(pj.weapon.get("gravity", 0.0))])
+	# Index 8: the host's clock, so clients can play other players back on a steady timeline.
+	var snap := [time_left, match_over, result_text, ps, prs, projs, _net_events, bells.map(func(b): return b.active), Time.get_ticks_msec()]
+	# Race data rides at index 9.
 	snap.append(race.net_state() if race else null)
 	_net_events = []
 	return snap
@@ -351,13 +379,17 @@ func build_snapshot() -> Array:
 func apply_snapshot(snap: Array) -> void:
 	if not Net.is_client():
 		return
+	if Net.show_stats:
+		Net.count_snapshot_bytes(var_to_bytes(snap).size())
+	var host_ms: int = snap[8] if snap.size() > 8 else 0
 	time_left = snap[0]
 	match_over = snap[1]
 	result_text = snap[2]
-	for st in snap[3]:
+	for packed in snap[3]:
+		var st: Array = Player.decode_state(packed) if packed is PackedFloat32Array else packed
 		var p: Player = by_slot.get(int(st[0]))
 		if p:
-			p.net_apply_state(st, p == own_player, by_slot)
+			p.net_apply_state(st, p == own_player, by_slot, host_ms)
 	var prs: Array = snap[4]
 	for i in mini(prs.size(), presents.size()):
 		var pr := presents[i]
@@ -410,12 +442,28 @@ func _apply_projectiles(list: Array) -> void:
 			_proj_visuals[id] = mi
 		mi.global_position = d[1]
 		var v: Vector3 = d[2]
+		mi.set_meta("vel", v)
+		mi.set_meta("grav", float(d[6]) if d.size() > 6 else 0.0)
 		if v.length_squared() > 0.01 and absf(v.normalized().y) < 0.999:
 			mi.look_at(mi.global_position + v, Vector3.UP)
 	for id in _proj_visuals.keys():
 		if not seen.has(id):
 			_proj_visuals[id].queue_free()
 			_proj_visuals.erase(id)
+
+
+# Client: projectiles keep flying between snapshots instead of hopping 30 times a second.
+func _process(delta: float) -> void:
+	if race:
+		_follow_leader()
+	if not Net.is_client():
+		return
+	for id in _proj_visuals:
+		var mi: MeshInstance3D = _proj_visuals[id]
+		var v: Vector3 = mi.get_meta("vel", Vector3.ZERO)
+		v.y -= float(mi.get_meta("grav", 0.0)) * delta
+		mi.set_meta("vel", v)
+		mi.global_position += v * delta
 
 
 func _net_event(ev: Array) -> void:
@@ -508,6 +556,12 @@ func _physics_process(delta: float) -> void:
 		return
 	if get_tree().paused:
 		return
+	if Net.dedicated:
+		_empty_t = _empty_t + delta if multiplayer.get_peers().is_empty() else 0.0
+		if _empty_t > 30.0:
+			Net.log_line("Everyone left the match")
+			Game.back_to_menu()
+			return
 	_snapshot_t -= delta
 	if _snapshot_t <= 0.0 and Net.is_host() and Net.peer_count() > 0:
 		_snapshot_t = 1.0 / Net.SNAPSHOT_RATE
@@ -537,9 +591,9 @@ func _update_presents(delta: float) -> void:
 					if _can_grab(p) and p.team != pr.pile_team and _near(p, pr.global_position):
 						_pick_up(p, pr)
 						if pr.pile_team == Present.CENTER:
-							announce("P%d grabbed a present from the tree" % (p.slot + 1))
+							announce("%s grabbed a present from the tree" % p.label())
 						else:
-							announce("P%d stole a %s present!" % [p.slot + 1, Game.TEAM_NAMES[pr.pile_team]])
+							announce("%s stole a %s present!" % [p.label(), Game.TEAM_NAMES[pr.pile_team]])
 						break
 			Present.State.CARRIED:
 				var c := pr.carrier
@@ -549,7 +603,7 @@ func _update_presents(delta: float) -> void:
 					c.carrying = null
 					_send_home(pr, c.team)
 					Sfx.play("capture")
-					announce("P%d captured a present for %s!" % [c.slot + 1, Game.TEAM_NAMES[c.team]])
+					announce("%s captured a present for %s!" % [c.label(), Game.TEAM_NAMES[c.team]])
 			Present.State.DROPPED:
 				pr.drop_timer -= delta
 				if pr.drop_timer <= 0.0:
@@ -563,7 +617,7 @@ func _try_collect_dropped(pr: Present) -> void:
 		if _can_grab(p) and _near(p, pr.global_position):
 			if p.team == pr.pile_team:
 				_send_home(pr, pr.pile_team)
-				announce("P%d returned a present" % (p.slot + 1))
+				announce("%s returned a present" % p.label())
 			else:
 				_pick_up(p, pr)
 			break
@@ -615,9 +669,13 @@ func on_player_died(p: Player, killer: Player) -> void:
 	if p.carrying:
 		_drop(p.carrying)
 	if killer:
-		announce("P%d %s splatted P%d %s" % [killer.slot + 1, killer.stats.name, p.slot + 1, p.stats.name])
+		announce("%s splatted %s" % [_feed_name(killer), _feed_name(p)])
 	else:
-		announce("P%d %s had an accident" % [p.slot + 1, p.stats.name])
+		announce("%s had an accident" % _feed_name(p))
+
+
+func _feed_name(p: Player) -> String:
+	return p.label() if p.display_name == "" else "%s (%s)" % [p.display_name, p.stats.name]
 
 
 func announce(text: String) -> void:
@@ -825,8 +883,13 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		_toggle_pause()
-	elif event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ENTER, KEY_KP_ENTER] and race and race.lounging() and not Net.is_client():
-		Game.back_to_menu()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ENTER, KEY_KP_ENTER] and race and race.lounging():
+		if not Net.is_client():
+			Game.back_to_menu()
+		elif Net.i_lead():
+			Net.request_start()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F3:
+		Net.show_stats = not Net.show_stats
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB and not Net.is_client():
 		toggle_tv_mode()
 	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_BACK and not Net.is_client():

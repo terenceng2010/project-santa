@@ -10,6 +10,8 @@ const FINISH_GRACE := 60.0
 const TIME_CAP := 420.0
 const COMBO_WINDOW := 2.0
 const RESULTS_SECONDS := 15.0
+# A dedicated server with nobody to press Enter goes back to the lobby after this long.
+const LOUNGE_MAX := 600.0
 const RECORDS_PATH := "user://penguin_run_records.json"
 const RECORDS_KEEP := 5
 
@@ -57,6 +59,8 @@ func tick(delta: float) -> void:
 	if phase == Phase.DONE:
 		# After the race: everyone hangs out in the winter house until the host heads back.
 		clock += delta
+		if Net.dedicated and clock - done_at > LOUNGE_MAX:
+			Game.back_to_menu()
 		return
 	var was := clock
 	clock += delta

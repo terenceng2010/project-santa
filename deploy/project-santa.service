@@ -1,0 +1,23 @@
+[Unit]
+Description=Project Santa game server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=santa
+WorkingDirectory=/opt/project-santa
+# SANTA_JOIN_CODE and SANTA_PUBLIC_URL
+EnvironmentFile=-/etc/project-santa.env
+Environment=HOME=/opt/project-santa/home
+# Only Caddy (on this machine) can reach the game port. --http-port 0: Caddy serves the page.
+ExecStart=/opt/project-santa/godot --headless --main-pack /opt/project-santa/server/ProjectSanta.pck -- --server --bind 127.0.0.1 --http-port 0
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/project-santa/home
+
+[Install]
+WantedBy=multi-user.target

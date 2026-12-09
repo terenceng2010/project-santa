@@ -30,15 +30,20 @@ C:\software\Godot_v4.7.2-stable_win64.exe --path C:\Projects\project-santa
 
 Pick the map in character select: **Tab** (or a gamepad's **Back/Select**, or click the map line) switches between Frozen Lake (Present Heist) and Penguin Run. Phones see the choice in their lobby. In the race it's every player for themselves, so it starts as soon as everyone is ready, whatever colour they picked. Every character can race, but the track is built for penguins.
 
-- A one-way run of about 1.5 km and 170 m of drop down an alpine pass at dusk: the summit start, a chute, banked icy hairpins with street lamps, a mogul field, a big kicker over a gorge, a glacier river, an underwater tunnel through the mountain, a bobsled flume, an ice run with a water lane down one side, two more hairpins, a ski jump, and the village finish arch.
+- A one-way run of about 1.5 km and 170 m of drop down an alpine pass at dusk: the summit start, a chute, banked icy hairpins with street lamps, a mogul field, a big kicker over a gorge, a glacier river, an underwater tunnel through the mountain, a bobsled flume, an ice run with a water lane down one side, two more hairpins, a ski jump, then a sloping cobbled high street through the village (terraced shops, lamps, strings of lights and a big clock hung out over the road) to the finish arch and the town square.
 - Downhill uses momentum: slopes speed you up, ice is slippery and fast, snow grips, moguls throw you about. You steer where you look. Penguins toboggan on their bellies the whole way (up to 32 m/s), porpoise out of the water, and **hold jump in the air to flap-glide** (a slow fall with a little push; they can't really fly). Reindeer still glide and Elves still double jump.
-- Blue jump ramps on the straights, the moguls, the ice run and the village run give everyone some air, with a fish arc over each one.
+- Blue jump ramps on the straights, the moguls, the ice run and the high street give everyone some air, with a fish arc over each one.
 - **Secret shortcut:** at Frozen Falls, the water lane down the left side doesn't end. It dives into a glowing ice cave that runs under the last two hairpins with a strong current, and comes up through a pool at the top of the ski jump. It's about as quick as a perfect run round the hairpins, much safer, and lined with big fish.
 - Orange arrows before each jump are boost pads that launch everyone over the gap. Rivers and the tunnel have a current that carries even a Snowman along, and the tunnel pulls you under the rock at its mouth.
 - Silvery herring line the track (what penguins actually eat): small ones are 10 points and big sparkly ones 50, with the big ones on the risky lines (in the air, in the tunnel, high on the flume walls, in the water lane). Grab fish within 2 s of each other for a combo: x2 after 3, x3 after 6. Fish come back 8 s after someone takes them.
 - Weapons are on with full damage. A splatted racer is back at their last checkpoint (one per section) after 2 s with 3 s of protection. Falling off the mountain does the same. Ammo bells sit along the track.
 - The HUD shows your place, fish, time, the section you're in, and a progress strip with a dot per racer. The TV overview chases the leader.
 - The race ends when everyone has finished, 60 s after the first finisher, or after 7 minutes. The results show two boards: **finish order** with times, and **fish score**. The host keeps the top 5 times and fish scores in `user://penguin_run_records.json` and shows the best of each in the lobby.
+- The cobbles are slower than snow, so the high street is a steadier run in. One player can race alone against the clock and the saved records.
+- **Winter house:** a two-storey glass house closes off the town square. It has a wood fire with a smoking chimney, café tables with tea and hot chocolate, a big Christmas tree with presents, LED strings on the frame, and a board on the gallery with the finish order and fish scores. When the race ends everyone stays there and can walk about (no fighting). Anyone still out on the course is brought down to it. The host presses **Enter** (or uses the pause menu's Quit to menu) to take everyone back to the lobby. On a dedicated server the room leader does it, and the server goes back by itself after 10 minutes.
+- **Name tags** over players are on by default. The host switches them with **N** (or a click) in character select. On a dedicated server the room leader has a NAME TAGS button.
+
+![Winter house](docs/penguin_run_winter_house.png)
 
 ![Bobsled flume](docs/penguin_run_flume.png)
 
@@ -101,6 +106,33 @@ Notes:
 - A second copy of the game can join as a client for testing: `Godot... --path . -- --client 127.0.0.1`.
 - `build/windows/ProjectSanta.exe` (from `--export-release "Windows Desktop"`) also hosts, and finds the web build in `build/web`.
 
+## Online (friends over the internet)
+
+Friends open a link in a desktop browser (a phone works too and gets the touch controls) and play on a server you run. There are two ways to host. Both use the same web build and the same netcode.
+
+**What makes it play well over the internet**
+- Your own movement happens on your machine straight away (prediction). The server checks it and quietly corrects it if they disagree. In a test with 150 ms of lag, walking needed no corrections at all.
+- Other players are shown about 100 ms in the past (more on a slow link), blending between server snapshots, so they move smoothly.
+- Hitscan weapons (rifle, SMG, crossbow and so on) count a hit if you were on target on your screen, up to 300 ms back. Projectiles fly on the server as usual.
+- A ping counter sits top left. F3 shows the details (snapshot size, delay, corrections). Add `?lag=150` to the page address to try the game with fake lag.
+- Each player costs the server about 5 KB/s per friend, so 10 friends need about 4 to 5 Mbps of upload in total.
+
+**Option 1: a VPS (always on, no PC needed)**
+1. Rent a small Ubuntu 24.04 VPS in London (1 vCPU and 1 GB RAM is plenty) and point a domain or a free DuckDNS name at its IP.
+2. From the project folder: `scp -r deploy you@your-vps:` then `ssh you@your-vps "sudo bash deploy/setup-vps.sh game.example.com ABCD"`. That installs Caddy (HTTPS with an automatic certificate), the game server as a service that restarts itself, and a firewall that only opens SSH, 80 and 443. `ABCD` is an optional join code.
+3. Every time you want to publish the game: `.\deploy\deploy.ps1 -Server you@your-vps`. It exports the web build and the server pack, uploads both and restarts the server.
+4. Send friends `https://game.example.com/?code=ABCD`. Server logs: `ssh you@your-vps journalctl -u project-santa -f`.
+
+**Option 2: your PC with a Cloudflare tunnel (TV and split-screen still work)**
+1. Run the game on the PC as usual. To show the online link on the TV, start it with `-- --public-url https://...`.
+2. Install `cloudflared` and run `cloudflared tunnel --url http://localhost:8080`. It prints an `https://....trycloudflare.com` address: that's the link for friends. The game's own web server passes `/ws` through to the game, so this one address is all it needs.
+3. For a fixed address on your own domain, use a named tunnel with `deploy/cloudflared/config.yml`.
+4. To run a dedicated server at home with no TV (for example on another PC), start Godot with `--headless --path . -- --server --code ABCD` and point the tunnel at it the same way.
+
+**Room flow on a dedicated server.** Each friend types a name (and the join code if the link didn't carry it). The first person in runs the room (marked with a *): they pick the map, switch name tags, and press START when everyone's set. The match never starts by itself (the heist still needs someone on each team). Everyone else sees who they're waiting for. Anyone who arrives mid-match waits in the lobby for the next one. If everyone leaves, the server goes back to the lobby after 30 seconds. A friend who drops mid-match gets their player back when they reconnect.
+
+**Server command-line options** (after `--`): `--server`, `--code ABCD`, `--bind 127.0.0.1`, `--ws-port 8910`, `--http-port 8080` (0 = off), `--web-root <folder>`, `--public-url <link>`, `--no-lag-comp`. The code and link can also come from the `SANTA_JOIN_CODE` and `SANTA_PUBLIC_URL` environment variables. Clients: `--client wss://game.example.com/ws`, `--name`, `--join-code`, `--fake-lag 150`.
+
 ## Maps
 
 **Frozen Lake** (Present Heist): night-time snowfield with a frozen lake around a lit Christmas tree island. Three holes in the ice lead to open water (only the Penguin is quick in there). Underwater channels run from the lake to a pool at each home base. Everyone swims where they look, so any character can dive in (look down and swim), but the Penguin is by far the fastest. Bases sit at each end with snow walls and side forts for cover.
@@ -121,6 +153,8 @@ Notes:
 - `scripts/model_builder.gd`: low-poly character models from primitives, with joints for the walk animation.
 - `scripts/weapon_models.gd`: low-poly weapon props, held in hand and shown in first person.
 - `scripts/sfx.gd`: placeholder sound effects synthesised in code (no audio files yet).
+- `scripts/server_lobby.gd`: the headless dedicated server's lobby. `deploy/`: VPS setup, Caddy, systemd and Cloudflare tunnel files.
+- `tests/online_test.tscn`: dedicated server plus two clients, one on a 150 ms link: join code, names, room leader, prediction, smooth playback and lag-compensated hits. `tests/run_online_test.sh <godot>` runs all three.
 - `tests/net_test.tscn`: two-process network test (run with `-- host`, then another copy with `-- client`; add `--ws-port 8911` to both when the game is already running).
 - `tests/crowd_test.tscn`: a 16-player match, well past the old 8-slot limit.
 - `tests/race_test.tscn`: builds the race track, checks its shape, and lets bots race it end to end (run with `--fixed-fps 60` so it runs faster than real time). `tests/net_race_test.tscn`: two-process check that a client gets the race (`-- host --ws-port 8912`, then `-- client --ws-port 8912`). `tests/race_shot.tscn`: renders screenshots along the track.

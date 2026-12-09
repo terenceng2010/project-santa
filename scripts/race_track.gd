@@ -1527,21 +1527,21 @@ func _street_clock(i: int) -> void:
 	add_child(root)
 	var gold := Color(0.85, 0.65, 0.2)
 	ModelBuilder.part(root, ModelBuilder.box(Vector3(5.2, 0.3, 0.3)), Vector3(2.6, 0, 0), Color(0.08, 0.08, 0.08))
-	ModelBuilder.part(root, ModelBuilder.box(Vector3(3.0, 0.15, 0.15)), Vector3(1.2, -1.0, 0), Color(0.08, 0.08, 0.08), Vector3(0, 0, 0.6))
+	ModelBuilder.part(root, ModelBuilder.box(Vector3(3.0, 0.15, 0.15)), Vector3(1.2, -1.0, 0), Color(0.08, 0.08, 0.08), Vector3(0, 0, 35))
 	var cx := 4.6
-	ModelBuilder.part(root, ModelBuilder.cyl(1.25, 0.5), Vector3(cx, -1.6, 0), Color(0.08, 0.08, 0.1), Vector3(PI * 0.5, 0, 0))
-	ModelBuilder.part(root, ModelBuilder.cyl(1.32, 0.42), Vector3(cx, -1.6, 0), gold, Vector3(PI * 0.5, 0, 0), Vector3.ONE, 0.4)
+	ModelBuilder.part(root, ModelBuilder.cyl(1.25, 0.5), Vector3(cx, -1.6, 0), Color(0.08, 0.08, 0.1), Vector3(90, 0, 0))
+	ModelBuilder.part(root, ModelBuilder.cyl(1.32, 0.42), Vector3(cx, -1.6, 0), gold, Vector3(90, 0, 0), Vector3.ONE, 0.4)
 	ModelBuilder.part(root, ModelBuilder.box(Vector3(0.5, 0.6, 0.5)), Vector3(cx, 0.1, 0), gold, Vector3.ZERO, Vector3.ONE, 0.4)
 	ModelBuilder.part(root, ModelBuilder.sphere(0.3), Vector3(cx, 0.6, 0), gold, Vector3.ZERO, Vector3.ONE, 0.6)
 	for face: float in [-1.0, 1.0]:
 		var z := face * 0.27
-		ModelBuilder.part(root, ModelBuilder.cyl(1.05, 0.04), Vector3(cx, -1.6, z), Color(0.96, 0.94, 0.86), Vector3(PI * 0.5, 0, 0), Vector3.ONE, 0.8)
+		ModelBuilder.part(root, ModelBuilder.cyl(1.05, 0.04), Vector3(cx, -1.6, z), Color(0.96, 0.94, 0.86), Vector3(90, 0, 0), Vector3.ONE, 0.8)
 		for k in 12:
 			var ang := TAU * k / 12.0
-			ModelBuilder.part(root, ModelBuilder.box(Vector3(0.08, 0.2, 0.03)), Vector3(cx + sin(ang) * 0.88, -1.6 + cos(ang) * 0.88, z * 1.08), Color(0.05, 0.05, 0.05), Vector3(0, 0, -ang))
+			ModelBuilder.part(root, ModelBuilder.box(Vector3(0.08, 0.2, 0.03)), Vector3(cx + sin(ang) * 0.88, -1.6 + cos(ang) * 0.88, z * 1.08), Color(0.05, 0.05, 0.05), Vector3(0, 0, -rad_to_deg(ang)))
 		# Ten to midnight.
 		ModelBuilder.part(root, ModelBuilder.box(Vector3(0.07, 0.6, 0.03)), Vector3(cx, -1.3, z * 1.12), Color(0.05, 0.05, 0.05))
-		ModelBuilder.part(root, ModelBuilder.box(Vector3(0.05, 0.85, 0.03)), Vector3(cx - 0.37, -1.39, z * 1.14), Color(0.05, 0.05, 0.05), Vector3(0, 0, 1.05 * face))
+		ModelBuilder.part(root, ModelBuilder.box(Vector3(0.05, 0.85, 0.03)), Vector3(cx - 0.37, -1.39, z * 1.14), Color(0.05, 0.05, 0.05), Vector3(0, 0, 60.0 * face))
 	var l := OmniLight3D.new()
 	l.light_color = Color(1.0, 0.85, 0.55)
 	l.light_energy = 1.2
@@ -1936,7 +1936,7 @@ func _cafe_table(at: Vector3, rng: RandomNumberGenerator) -> void:
 			ModelBuilder.part(t, ModelBuilder.sphere(0.075), cup + Vector3(0, 0.18, 0), Color(0.98, 0.96, 0.9), Vector3.ZERO, Vector3(1, 0.6, 1))
 	# Teapot in the middle.
 	ModelBuilder.part(t, ModelBuilder.sphere(0.15), Vector3(0, 1.08, 0), Color(0.95, 0.95, 0.97), Vector3.ZERO, Vector3(1, 0.85, 1))
-	ModelBuilder.part(t, ModelBuilder.cyl(0.025, 0.18, 0.015), Vector3(0.17, 1.12, 0), Color(0.95, 0.95, 0.97), Vector3(0, 0, -0.9))
+	ModelBuilder.part(t, ModelBuilder.cyl(0.025, 0.18, 0.015), Vector3(0.17, 1.12, 0), Color(0.95, 0.95, 0.97), Vector3(0, 0, -50))
 	ModelBuilder.part(t, ModelBuilder.sphere(0.04), Vector3(0, 1.21, 0), Color(0.95, 0.95, 0.97))
 
 

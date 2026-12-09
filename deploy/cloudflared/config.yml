@@ -1,0 +1,14 @@
+# Named Cloudflare Tunnel for hosting from the home PC with your own domain on Cloudflare.
+# (For a quick test with no domain, skip this file: cloudflared tunnel --url http://localhost:8080)
+#   cloudflared tunnel login
+#   cloudflared tunnel create santa
+#   cloudflared tunnel route dns santa game.example.com
+# then fill in the tunnel id below and run:  cloudflared tunnel --config deploy\cloudflared\config.yml run santa
+tunnel: YOUR-TUNNEL-ID
+credentials-file: C:\Users\YOU\.cloudflared\YOUR-TUNNEL-ID.json
+
+ingress:
+  # The game's own web server on port 8080 serves the page and passes /ws to the game port.
+  - hostname: game.example.com
+    service: http://localhost:8080
+  - service: http_status:404

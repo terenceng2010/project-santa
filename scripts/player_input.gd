@@ -28,6 +28,12 @@ var net_has_aim := false
 var _net_held := {}
 var _net_pressed := {}
 var _net_frame := {}
+# NET on the host: commands queued in arrival order, one used per physics tick so the host moves
+# the player exactly as the client predicted. last_seq goes back to the client in snapshots.
+var net_cmds: Array = []
+var last_seq := -1
+var view_ms := 0
+const MAX_BACKLOG := 8
 
 
 static func for_slot(slot: int, joy_id: int) -> PlayerInput:
@@ -43,6 +49,7 @@ static func for_slot(slot: int, joy_id: int) -> PlayerInput:
 
 func poll() -> void:
 	if kind == Kind.NET:
+		_take_cmd()
 		for a in Net.BUTTONS:
 			_net_frame[a] = _net_held.get(a, false) or _net_pressed.get(a, false)
 		_net_pressed.clear()
@@ -255,6 +262,28 @@ func look(delta: float) -> Vector2:
 	return Vector2.ZERO
 
 
+func net_push(seq: int, move_v: Vector2, yaw: float, pitch: float, held_mask: int, pressed_mask: int, p_view_ms: int) -> void:
+	net_cmds.append([seq, move_v, yaw, pitch, held_mask, pressed_mask, p_view_ms])
+
+
+# Commands to run this tick. A long hiccup can bunch many up; past a backlog the oldest are folded
+# together (keeping every press) so one tick never runs dozens of steps.
+func pending() -> int:
+	while net_cmds.size() > MAX_BACKLOG:
+		var cmd: Array = net_cmds.pop_front()
+		net_cmds[0][5] = int(net_cmds[0][5]) | int(cmd[5])
+	return net_cmds.size()
+
+
+func _take_cmd() -> void:
+	if net_cmds.is_empty():
+		return
+	var cmd: Array = net_cmds.pop_front()
+	net_apply(cmd[1], cmd[2], cmd[3], cmd[4], cmd[5])
+	last_seq = cmd[0]
+	view_ms = cmd[6]
+
+
 func net_apply(move_v: Vector2, yaw: float, pitch: float, held_mask: int, pressed_mask: int) -> void:
 	net_move = move_v.limit_length(1.0)
 	net_yaw = yaw
@@ -267,8 +296,16 @@ func net_apply(move_v: Vector2, yaw: float, pitch: float, held_mask: int, presse
 			_net_pressed[a] = true
 
 
+# Client replay: make edge detection start from the buttons held in the last command the host used.
+func net_reset_prev(held_mask: int) -> void:
+	for i in Net.BUTTONS.size():
+		_prev[Net.BUTTONS[i]] = held_mask & (1 << i) != 0
+
+
 func net_clear() -> void:
 	net_move = Vector2.ZERO
+	net_cmds.clear()
+	last_seq = -1
 	_net_held.clear()
 	_net_pressed.clear()
 
