@@ -84,8 +84,8 @@ func _build_layout() -> void:
 	v.set_anchors_preset(Control.PRESET_FULL_RECT)
 	v.offset_left = 40
 	v.offset_right = -40
-	v.offset_top = 24
-	v.offset_bottom = -20
+	v.offset_top = 16
+	v.offset_bottom = -10
 	v.add_theme_constant_override("separation", 8)
 	add_child(v)
 
@@ -204,7 +204,7 @@ func _build_card(i: int) -> Dictionary:
 
 	var holder := SubViewportContainer.new()
 	holder.stretch = true
-	holder.custom_minimum_size = Vector2(0, 230)
+	holder.custom_minimum_size = Vector2(0, 190)
 	holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	v.add_child(holder)
 	var sv := SubViewport.new()
