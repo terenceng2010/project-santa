@@ -2,6 +2,8 @@ class_name WebServer
 extends Node
 
 # Tiny static file server so phones can load the web build straight from the host PC.
+# It also passes WebSocket requests on /ws through to the game port, so one address (and one
+# Cloudflare quick tunnel) carries both the page and the game.
 
 const TYPES := {
 	"html": "text/html; charset=utf-8", "js": "application/javascript", "wasm": "application/wasm",
@@ -14,11 +16,12 @@ var root_dir := ""
 var _server := TCPServer.new()
 var _clients: Array[Dictionary] = []
 var _cache := {}
+var ws_port := 8910
 
 
-func start(port: int) -> void:
+func start(port: int, bind_address := "*") -> void:
 	root_dir = find_web_build()
-	var err := _server.listen(port)
+	var err := _server.listen(port, bind_address)
 	if err != OK:
 		push_warning("Web server couldn't listen on port %d (error %d)" % [port, err])
 
@@ -52,6 +55,9 @@ func _process(_delta: float) -> void:
 func _service(c: Dictionary, delta: float) -> void:
 	var conn: StreamPeerTCP = c.conn
 	conn.poll()
+	if c.has("up"):
+		_pipe(c)
+		return
 	c.t += delta
 	if conn.get_status() != StreamPeerTCP.STATUS_CONNECTED or c.t > 60.0:
 		_clients.erase(c)
@@ -64,6 +70,12 @@ func _service(c: Dictionary, delta: float) -> void:
 				c.buf.append_array(got[1])
 		var text: String = c.buf.get_string_from_ascii()
 		if text.find("\r\n\r\n") >= 0:
+			if _is_ws_upgrade(text):
+				var up := StreamPeerTCP.new()
+				up.connect_to_host("127.0.0.1", ws_port)
+				c.up = up
+				c.pending = c.buf.duplicate()
+				return
 			c.out = _respond(text.get_slice("\r\n", 0))
 			c.sent = 0
 		return
@@ -74,6 +86,40 @@ func _service(c: Dictionary, delta: float) -> void:
 	if c.sent >= c.out.size():
 		conn.disconnect_from_host()
 		_clients.erase(c)
+
+
+func _is_ws_upgrade(head: String) -> bool:
+	var first := head.get_slice("\r\n", 0)
+	var path := first.get_slice(" ", 1)
+	return path.begins_with("/ws") and head.to_lower().contains("upgrade: websocket")
+
+
+# Shovel bytes both ways between the browser and the game's WebSocket port.
+func _pipe(c: Dictionary) -> void:
+	var conn: StreamPeerTCP = c.conn
+	var up: StreamPeerTCP = c.up
+	up.poll()
+	var us := up.get_status()
+	if conn.get_status() != StreamPeerTCP.STATUS_CONNECTED or us == StreamPeerTCP.STATUS_ERROR or us == StreamPeerTCP.STATUS_NONE:
+		conn.disconnect_from_host()
+		up.disconnect_from_host()
+		_clients.erase(c)
+		return
+	if us != StreamPeerTCP.STATUS_CONNECTED:
+		return
+	if not c.pending.is_empty():
+		up.put_data(c.pending)
+		c.pending = PackedByteArray()
+	var a := conn.get_available_bytes()
+	if a > 0:
+		var got := conn.get_partial_data(a)
+		if got[0] == OK:
+			up.put_data(got[1])
+	var b := up.get_available_bytes()
+	if b > 0:
+		var got2 := up.get_partial_data(b)
+		if got2[0] == OK:
+			conn.put_data(got2[1])
 
 
 func _respond(request_line: String) -> PackedByteArray:

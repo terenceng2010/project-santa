@@ -11,6 +11,10 @@ var team_buttons: Array[Button] = []
 var ready_button: Button
 var players_label: Label
 var retry: Button
+var name_edit: LineEdit
+var code_row: HBoxContainer
+var code_edit: LineEdit
+var start_button: Button
 var preview_root: Node3D
 var _model: Node3D
 var _model_key := ""
@@ -30,10 +34,10 @@ func _ready() -> void:
 
 
 func _connect() -> void:
-	var addr := Net.client_address_from_cmdline()
-	if addr == "":
-		addr = Net.web_host_address()
-	Net.join(addr)
+	if code_edit and code_edit.text.strip_edges() != "":
+		Net.join_code = code_edit.text.strip_edges().to_upper()
+		Net.save_setting("code", Net.join_code)
+	Net.join(Net.default_server_url())
 
 
 func _build_ui() -> void:
@@ -93,6 +97,35 @@ func _build_ui() -> void:
 	retry.pressed.connect(_connect)
 	col.add_child(retry)
 
+	# Online friends type a name (and the join code, if the server has one).
+	var name_row := HBoxContainer.new()
+	name_row.add_theme_constant_override("separation", 10)
+	col.add_child(name_row)
+	var nl := Label.new()
+	nl.text = "Name"
+	nl.add_theme_font_size_override("font_size", 24)
+	name_row.add_child(nl)
+	name_edit = _line_edit(Net.my_name, "Your name", Net.NAME_MAX)
+	name_edit.text_submitted.connect(func(_t): name_edit.release_focus())
+	name_edit.focus_exited.connect(_name_changed)
+	name_edit.gui_input.connect(_prompt_on_touch.bind(name_edit, "Your name"))
+	name_row.add_child(name_edit)
+	code_row = HBoxContainer.new()
+	code_row.add_theme_constant_override("separation", 10)
+	code_row.visible = false
+	col.add_child(code_row)
+	var cl := Label.new()
+	cl.text = "Join code"
+	cl.add_theme_font_size_override("font_size", 24)
+	code_row.add_child(cl)
+	code_edit = _line_edit(Net.join_code, "From the host", 12)
+	code_edit.text_submitted.connect(func(_t): _connect())
+	code_edit.gui_input.connect(_prompt_on_touch.bind(code_edit, "Join code"))
+	code_row.add_child(code_edit)
+	var join_btn := _button("Join", 26)
+	join_btn.pressed.connect(_connect)
+	code_row.add_child(join_btn)
+
 	var pick := HBoxContainer.new()
 	pick.add_theme_constant_override("separation", 12)
 	col.add_child(pick)
@@ -135,6 +168,11 @@ func _build_ui() -> void:
 	ready_button.custom_minimum_size.y = 110
 	ready_button.pressed.connect(_toggle_ready)
 	col.add_child(ready_button)
+	start_button = _button("START NOW (room leader)", 26)
+	start_button.custom_minimum_size.y = 70
+	start_button.pressed.connect(Net.request_start)
+	start_button.visible = false
+	col.add_child(start_button)
 
 	players_label = Label.new()
 	players_label.add_theme_font_size_override("font_size", 18)
@@ -149,6 +187,41 @@ func _button(text: String, font_size: int) -> Button:
 	b.add_theme_font_size_override("font_size", font_size)
 	b.focus_mode = Control.FOCUS_NONE
 	return b
+
+
+func _line_edit(text: String, placeholder: String, max_len: int) -> LineEdit:
+	var e := LineEdit.new()
+	e.text = text
+	e.placeholder_text = placeholder
+	e.max_length = max_len
+	e.custom_minimum_size = Vector2(320, 56)
+	e.add_theme_font_size_override("font_size", 26)
+	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return e
+
+
+# Phone browsers don't raise their keyboard for the game canvas, so a tap asks with the browser's own box.
+func _prompt_on_touch(event: InputEvent, edit: LineEdit, question: String) -> void:
+	if not (OS.has_feature("web") and event is InputEventScreenTouch and event.pressed):
+		return
+	var v = JavaScriptBridge.eval("prompt(%s, %s)" % [JSON.stringify(question), JSON.stringify(edit.text)], true)
+	if v is String:
+		edit.text = v.substr(0, edit.max_length)
+		edit.release_focus()
+		if edit == name_edit:
+			_name_changed()
+		else:
+			_connect()
+
+
+func _name_changed() -> void:
+	var n := Net.clean_name(name_edit.text)
+	name_edit.text = n
+	if n == Net.my_name:
+		return
+	Net.my_name = n
+	Net.save_setting("name", n)
+	Net.send_choice()
 
 
 func _cycle(dir: int) -> void:
@@ -199,17 +272,30 @@ func _refresh() -> void:
 	ready_button.text = "READY!  (tap to change)" if ready else "READY"
 	ready_button.modulate = Color(0.5, 1, 0.6) if ready else Color.WHITE
 	var connected := _connected()
-	retry.visible = not Net.is_client() and not Net.reconnecting()
+	retry.visible = not Net.is_client() and not Net.reconnecting() and not Net.refused
+	code_row.visible = Net.refused
+	var info: Dictionary = Net.lobby_info
+	var my_entry: Dictionary = Net.remote_players.get(multiplayer.get_unique_id(), {}) if connected else {}
+	start_button.visible = connected and my_entry.get("leader", false) and not info.get("in_match", false)
 	if connected:
-		status.text = "Connected. Waiting for everyone to be ready..." if ready else "Connected to the host. Pick your character and team."
+		if info.get("in_match", false):
+			status.text = "A match is running. You'll join the next one."
+		elif int(info.get("countdown", -1)) > 0:
+			status.text = "Starting in %d..." % int(info.countdown)
+		elif ready:
+			status.text = "Connected. Waiting for everyone to be ready..."
+		else:
+			status.text = "Connected. Pick your character and team."
 	else:
 		status.text = Net.status_text
 	var lines: Array[String] = []
 	for id in Net.remote_players:
 		var p: Dictionary = Net.remote_players[id]
 		var me: bool = id == multiplayer.get_unique_id()
-		lines.append("%s%s: %s, %s%s" % [p.name, " (you)" if me else "", Characters.CLASSES[p.character].name, Game.TEAM_NAMES[p.team], "  READY" if p.ready else ""])
-	players_label.text = "Phones in the lobby:\n" + "\n".join(lines) if not lines.is_empty() else ""
+		var ping: int = p.get("ping", -1)
+		lines.append("%s%s%s: %s, %s%s%s" % ["* " if p.get("leader", false) else "", p.name, " (you)" if me else "", Characters.CLASSES[p.character].name, Game.TEAM_NAMES[p.team], "  READY" if p.ready else "", "  %d ms" % ping if ping >= 0 else ""])
+	var heading := "In the lobby (* runs the room):" if info.get("dedicated", false) else "Joined from other devices:"
+	players_label.text = heading + "\n" + "\n".join(lines) if not lines.is_empty() else ""
 	if _iphone_in_browser():
 		players_label.text += "\n\nTip: for full screen on iPhone, tap Share, then Add to Home Screen, and open the game from there."
 	var key: String = Net.my_choice.character + str(Net.my_choice.team)

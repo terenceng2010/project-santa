@@ -11,6 +11,7 @@ var center_label: Label
 var prompt_label: Label
 var feed_label: Label
 var hp_bar: ProgressBar
+var net_label: Label
 var _feed: Array = []
 
 
@@ -26,6 +27,9 @@ func _ready() -> void:
 	prompt_label = _label(Control.PRESET_CENTER_BOTTOM, 20, HORIZONTAL_ALIGNMENT_CENTER)
 	prompt_label.position.y -= 44
 	feed_label = _label(Control.PRESET_TOP_RIGHT, 16, HORIZONTAL_ALIGNMENT_RIGHT)
+	if Net.is_client():
+		net_label = _label(Control.PRESET_TOP_LEFT, 15, HORIZONTAL_ALIGNMENT_LEFT)
+		net_label.modulate = Color(1, 1, 1, 0.75)
 	hp_bar = ProgressBar.new()
 	hp_bar.show_percentage = false
 	hp_bar.custom_minimum_size = Vector2(220, 14)
@@ -71,11 +75,14 @@ func _process(delta: float) -> void:
 	_feed = _feed.filter(func(f): return f.t > 0.0)
 	feed_label.text = "\n".join(_feed.map(func(f): return f.text))
 
+	if net_label:
+		net_label.text = _net_text()
+
 	var secs := int(ceil(game_match.time_left))
 	var scores: Array = game_match.scores()
 	top_label.text = "RED %d   %d:%02d   %d BLUE\nunder the tree: %d" % [scores[0], secs / 60, secs % 60, scores[1], game_match.presents_at_tree()]
 	var tc: Color = Game.TEAM_COLORS[player.team]
-	hp_label.text = "P%d %s  HP %d" % [player.slot + 1, player.stats.name, maxi(0, int(ceil(player.hp)))]
+	hp_label.text = "%s  HP %d" % [player.label() if player.display_name == "" else "%s (%s)" % [player.display_name, player.stats.name], maxi(0, int(ceil(player.hp)))]
 	hp_label.add_theme_color_override("font_color", tc.lightened(0.4))
 	hp_bar.max_value = player.stats.hp
 	hp_bar.value = player.hp
@@ -118,6 +125,20 @@ func _process(delta: float) -> void:
 		prompt = "Swimming" + (" (fast!)" if player.char_id == "penguin" else "")
 	prompt_label.text = prompt
 	queue_redraw()
+
+
+# Ping in the corner on clients; F3 adds the details used when tuning the netcode.
+func _net_text() -> String:
+	var t := "Ping %d ms" % int(Net.rtt_ms) if Net.rtt_ms >= 0.0 else "Ping ..."
+	if Net.fake_lag_ms > 0:
+		t += "  (fake lag %d)" % Net.fake_lag_ms
+	if Net.show_stats:
+		t += "\nSnapshots %.0f/s, %.1f KB each (%.0f KB/s)" % [Net.snapshots_per_sec, Net.snapshot_bytes / 1024.0, Net.snapshots_per_sec * Net.snapshot_bytes / 1024.0]
+		t += "\nShown %.0f ms behind, %d inputs unconfirmed" % [Net.interp_delay_ms(), game_match.pending_cmds.size()]
+		t += "\nLast correction %.2f m%s" % [game_match.last_correction, "" if player.can_predict() else " (not predicting)"]
+	else:
+		t += "   F3: details"
+	return t
 
 
 func _draw() -> void:

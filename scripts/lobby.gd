@@ -349,6 +349,8 @@ func _update_phones() -> void:
 		lines.append("Phones: export the web build first (see README), then open %s" % url)
 	else:
 		lines.append("Phones join at  %s" % url)
+	if Net.public_url != "":
+		lines.append("Friends online join at  %s" % Net.public_url)
 	var parts: Array[String] = []
 	for id in Net.remote_players:
 		var p: Dictionary = Net.remote_players[id]
@@ -384,11 +386,13 @@ func _update_start(delta: float) -> void:
 		if ceili(countdown) != before and countdown > 0.0:
 			Sfx.play("hit", 1.5, -2.0)
 		countdown_label.text = str(maxi(1, ceili(countdown)))
+		Net.set_lobby_info("countdown", maxi(1, ceili(countdown)))
 		if countdown <= 0.0:
 			_start()
 	else:
 		countdown = -1.0
 		countdown_label.text = ""
+		Net.set_lobby_info("countdown", -1)
 
 
 func _start() -> void:
@@ -412,7 +416,7 @@ func _start() -> void:
 			free.append(next_slot)
 			next_slot += 1
 		var p: Dictionary = Net.remote_players[id]
-		configs.append({"slot": free.pop_front(), "team": p.team, "character": p.character, "joy": -1, "peer": id})
+		configs.append({"slot": free.pop_front(), "team": p.team, "character": p.character, "joy": -1, "peer": id, "name": p.name})
 	set_process(false)
 	Net.start_remote_match(configs)
 	Game.start_match(configs)

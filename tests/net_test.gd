@@ -62,6 +62,9 @@ func _host() -> void:
 	while Vector2(remote.velocity.x, remote.velocity.z).length() > 0.2 and t2 < 3.0:
 		await wait(0.05)
 		t2 += 0.05
+	# Back to the open spawn area, so a wall it walked up to can't sit between the two players.
+	remote.place_at_spawn()
+	await wait(0.5)
 	local.global_position = remote.global_position + Basis(Vector3.UP, remote.yaw) * Vector3(0, 0, -6)
 	local.protection = 0.0
 	var hp := local.hp

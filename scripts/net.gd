@@ -1,11 +1,13 @@
 extends Node
 
-# One mode for everything: the PC always hosts the authoritative match. Local players are
-# local inputs; phones (web build) and other copies of the game join as clients over WebSocket.
+# One authoritative match for everything. Either the PC hosts (local split-screen players plus
+# phones on home Wi-Fi), or a headless dedicated server hosts (started with `-- --server`) and
+# every player joins over WebSocket, from a browser or from a desktop copy run with --client.
 
 signal lobby_changed
 signal joined
 signal connection_lost
+signal force_start_requested
 
 const WS_PORT := 8910
 const HTTP_PORT := 8080
@@ -14,6 +16,11 @@ const RECONNECT_INTERVAL := 2.0
 const RECONNECT_GIVE_UP := 180.0
 # A locked phone can leave a socket that looks open but is dead; no snapshots this long means reconnect.
 const STALE_SECONDS := 4.0
+# Clients show other players this far in the past, so there are always two snapshots to blend between.
+const INTERP_MS := 100
+# Hitscan shots from remote players are checked against where targets were this long ago at most.
+const MAX_REWIND_MS := 300
+const NAME_MAX := 16
 # Order of the button bits in client input packets.
 const BUTTONS := ["fire", "jump", "switch", "interact", "drop", "melee", "zoom", "w1", "w2", "w3", "w4"]
 
@@ -21,27 +28,59 @@ enum Role { OFFLINE, HOST, CLIENT }
 
 var role := Role.OFFLINE
 var peer: WebSocketMultiplayerPeer
-# Host: peer_id -> {name, team, character, ready}. Clients get a copy via lobby_state.
+# Host: peer_id -> {name, team, character, ready, ping, leader}. Clients get a copy via lobby_state.
 var remote_players := {}
+# Lobby-wide facts the host shares with clients: countdown, in_match, dedicated.
+var lobby_info := {}
 # Host only: peer_id -> PlayerInput fed by that client's packets.
 var remote_inputs := {}
 # Client: my lobby choice and, during a match, my slot.
 var my_choice := {"team": 0, "character": "santa", "ready": false}
+var my_name := ""
+var join_code := ""
 var my_slot := -1
 var host_address := ""
 var status_text := ""
 var web_server: WebServer
 var ws_port := WS_PORT
-# Client: identifies this phone across reconnects, so the host can hand back its player.
+# Dedicated server settings, from the command line.
+var dedicated := false
+var bind_address := "*"
+var server_code := ""
+# Host: check remote players' hitscan shots against where they saw their targets (off: --no-lag-comp).
+var lag_comp := true
+# The address friends use from the internet, shown on the TV when the PC hosts through a tunnel.
+var public_url := ""
+# Client: identifies this device across reconnects, so the host can hand back its player.
 var token := ""
+var refused := false
 var _ever_connected := false
 var _reconnect_left := 0.0
 var _reconnect_t := 0.0
 var _last_packet := 0.0
-# Host: peer_id -> token, and token -> {slot, info, input} for phones in the running match.
+var _ping_t := 0.0
+# Host: peer_id -> token, and token -> {slot, info, input} for clients in the running match.
 var peer_tokens := {}
 var match_seats := {}
 var match_configs: Array = []
+var _join_order := 0
+var _pending_kicks := {}
+# Client: round trip and the offset that turns local msec into host msec.
+var rtt_ms := -1.0
+var clock_offset := 0.0
+var _clock_samples: Array = []
+var input_seq := 0
+# Client: simulated network lag for testing (ms, round trip), from --fake-lag or ?lag= in the page URL.
+var fake_lag_ms := 0
+var _delayed: Array = []
+var _last_due := 0
+# Client stats for the network overlay (F3).
+var show_stats := false
+var snapshot_bytes := 0.0
+var snapshots_per_sec := 0.0
+var _snap_count := 0
+var _snap_bytes_acc := 0
+var _stats_t := 0.0
 
 
 func is_host() -> bool:
@@ -53,40 +92,62 @@ func is_client() -> bool:
 
 
 func wants_client() -> bool:
-	return OS.has_feature("web") or client_address_from_cmdline() != ""
+	return not dedicated and (OS.has_feature("web") or client_address_from_cmdline() != "")
 
 
 func client_address_from_cmdline() -> String:
 	var args := OS.get_cmdline_user_args()
 	var i := args.find("--client")
 	if i >= 0:
-		return args[i + 1] if i + 1 < args.size() else "127.0.0.1"
+		return args[i + 1] if i + 1 < args.size() and not args[i + 1].begins_with("--") else "127.0.0.1"
 	return ""
+
+
+func _arg(flag: String, fallback: String) -> String:
+	var args := OS.get_cmdline_user_args()
+	var i := args.find(flag)
+	if i >= 0 and i + 1 < args.size():
+		return args[i + 1]
+	return fallback
+
+
+# Web only: a value from the page URL, like ?code=ABCD.
+func url_param(key: String) -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var v = JavaScriptBridge.eval("(function(){try{return new URLSearchParams(location.search).get(%s)||'';}catch(e){return '';}})()" % JSON.stringify(key), true)
+	return v if v is String else ""
 
 
 func host() -> void:
 	if role == Role.HOST:
 		return
 	peer = _new_peer()
-	var err := peer.create_server(ws_port)
+	var err := peer.create_server(ws_port, bind_address)
 	if err != OK:
 		status_text = "Couldn't open port %d for phones (error %d)" % [ws_port, err]
 		push_warning(status_text)
 		return
 	multiplayer.multiplayer_peer = peer
+	# Clients only ever talk to the host; nobody relays packets to another client.
+	(multiplayer as SceneMultiplayer).server_relay = false
 	role = Role.HOST
 	if not multiplayer.peer_connected.is_connected(_on_peer_connected):
 		multiplayer.peer_connected.connect(_on_peer_connected)
 		multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	web_server = WebServer.new()
+	web_server.ws_port = ws_port
 	add_child(web_server)
-	if ws_port == WS_PORT:
-		web_server.start(HTTP_PORT)
+	var http_port := _arg("--http-port", str(HTTP_PORT) if ws_port == WS_PORT else "0").to_int()
+	if http_port > 0:
+		web_server.start(http_port, bind_address)
+	log_line("Hosting on port %d%s%s" % [ws_port, " (bound to %s)" % bind_address if bind_address != "*" else "", ", join code required" if server_code != "" else ""])
 
 
 func join(address: String) -> void:
 	if token == "":
 		token = _make_token()
+	refused = false
 	host_address = address
 	peer = _new_peer()
 	var url := address if address.begins_with("ws") else "ws://%s:%d" % [address, ws_port]
@@ -96,16 +157,32 @@ func join(address: String) -> void:
 		return
 	multiplayer.multiplayer_peer = peer
 	role = Role.CLIENT
-	status_text = "Connecting to %s..." % address
+	status_text = "Connecting..."
 	if not multiplayer.connected_to_server.is_connected(_on_connected):
 		multiplayer.connected_to_server.connect(_on_connected)
 		multiplayer.connection_failed.connect(_on_connection_failed)
 		multiplayer.server_disconnected.connect(_on_server_disconnected)
 
 
+# Where a client connects when nobody said: the page's own server. An https page goes through
+# the web server's /ws path (Caddy, or a Cloudflare tunnel); a plain http page is home Wi-Fi.
+func default_server_url() -> String:
+	var cmd := client_address_from_cmdline()
+	if cmd != "":
+		return cmd
+	var override := url_param("ws")
+	if override != "":
+		return override
+	if OS.has_feature("web"):
+		var loc = JavaScriptBridge.eval("location.protocol + '//' + location.host", true)
+		if loc is String and loc.begins_with("https://"):
+			return "wss://%s/ws" % loc.trim_prefix("https://")
+	return web_host_address()
+
+
 func _make_token() -> String:
 	if OS.has_feature("web"):
-		# sessionStorage survives a reload of the same tab, so a reloaded phone gets its player back too.
+		# sessionStorage survives a reload of the same tab, so a reloaded page gets its player back too.
 		var t = JavaScriptBridge.eval("(function(){try{var t=sessionStorage.getItem('santaToken');if(!t){t=Math.random().toString(36).slice(2)+Date.now().toString(36);sessionStorage.setItem('santaToken',t);}return t;}catch(e){return '';}})()", true)
 		if t is String and t != "":
 			return t
@@ -115,11 +192,24 @@ func _make_token() -> String:
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	# Tests pass --ws-port so they can run beside a real game on the default port.
 	var args := OS.get_cmdline_user_args()
-	var i := args.find("--ws-port")
-	if i >= 0 and i + 1 < args.size():
-		ws_port = args[i + 1].to_int()
+	# Tests pass --ws-port so they can run beside a real game on the default port.
+	ws_port = _arg("--ws-port", str(WS_PORT)).to_int()
+	dedicated = args.has("--server") or OS.has_feature("dedicated_server")
+	bind_address = _arg("--bind", "*")
+	lag_comp = not args.has("--no-lag-comp")
+	server_code = _arg("--code", OS.get_environment("SANTA_JOIN_CODE")).strip_edges().to_upper()
+	public_url = _arg("--public-url", OS.get_environment("SANTA_PUBLIC_URL")).strip_edges()
+	fake_lag_ms = _arg("--fake-lag", url_param("lag")).to_int()
+	my_name = _arg("--name", load_setting("name", ""))
+	join_code = _arg("--join-code", url_param("code")).strip_edges().to_upper()
+	if join_code == "":
+		join_code = load_setting("code", "")
+
+
+func log_line(text: String) -> void:
+	if dedicated or OS.has_feature("dedicated_server"):
+		print("[%s] %s" % [Time.get_datetime_string_from_system(false, true), text])
 
 
 func reconnecting() -> bool:
@@ -132,12 +222,25 @@ func _process(delta: float) -> void:
 		_last_packet = now
 		if multiplayer.get_peers().size() > 0:
 			ping.rpc()
+		_kick_stragglers()
 	if role == Role.CLIENT and _connected_now():
 		# A long frame means the page was frozen (screen locked); give queued packets a moment to land.
 		if delta > 1.0:
 			_last_packet = now
-		elif now - _last_packet > STALE_SECONDS:
+		elif now - _last_packet > STALE_SECONDS + fake_lag_ms / 1000.0:
 			_drop_and_reconnect("Connection stalled, reconnecting...")
+		_ping_t -= delta
+		if _ping_t <= 0.0:
+			_ping_t = 1.0
+			_send(&"ping_req", [Time.get_ticks_msec(), int(rtt_ms)])
+	_run_delayed()
+	_stats_t += delta
+	if _stats_t >= 1.0:
+		snapshots_per_sec = _snap_count / _stats_t
+		snapshot_bytes = _snap_bytes_acc / maxf(1.0, float(_snap_count))
+		_snap_count = 0
+		_snap_bytes_acc = 0
+		_stats_t = 0.0
 	if _reconnect_left > 0.0 and role == Role.OFFLINE:
 		_reconnect_left -= delta
 		_reconnect_t -= delta
@@ -159,6 +262,7 @@ func _drop_and_reconnect(text: String) -> void:
 	multiplayer.multiplayer_peer = null
 	role = Role.OFFLINE
 	status_text = text
+	_delayed.clear()
 	_reconnect_left = RECONNECT_GIVE_UP
 	_reconnect_t = 0.5
 	connection_lost.emit()
@@ -166,7 +270,7 @@ func _drop_and_reconnect(text: String) -> void:
 		get_tree().change_scene_to_file("res://scenes/client_lobby.tscn")
 
 
-# Snapshots are frequent; roomy buffers stop a slow phone frame from dropping them.
+# Snapshots are frequent; roomy buffers stop a slow frame from dropping them.
 func _new_peer() -> WebSocketMultiplayerPeer:
 	var p := WebSocketMultiplayerPeer.new()
 	p.inbound_buffer_size = 1 << 22
@@ -211,15 +315,46 @@ func peer_count() -> int:
 	return remote_players.size()
 
 
+# Settings that should survive a restart: the player's name and the last join code.
+func load_setting(key: String, fallback: String) -> String:
+	if OS.has_feature("web"):
+		var v = JavaScriptBridge.eval("(function(){try{return localStorage.getItem(%s)||'';}catch(e){return '';}})()" % JSON.stringify("santa_" + key), true)
+		return v if v is String and v != "" else fallback
+	var cfg := ConfigFile.new()
+	if cfg.load("user://settings.cfg") == OK:
+		return str(cfg.get_value("net", key, fallback))
+	return fallback
+
+
+func save_setting(key: String, value: String) -> void:
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("(function(){try{localStorage.setItem(%s,%s);}catch(e){}})()" % [JSON.stringify("santa_" + key), JSON.stringify(value)], true)
+		return
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	cfg.set_value("net", key, value)
+	cfg.save("user://settings.cfg")
+
+
+static func clean_name(n: String) -> String:
+	var out := ""
+	for ch in n.strip_edges():
+		if ch.unicode_at(0) >= 32:
+			out += ch
+	return out.substr(0, NAME_MAX).strip_edges()
+
+
+# --- Host side -------------------------------------------------------------------------------
+
 func _on_peer_connected(id: int) -> void:
-	remote_players[id] = {"name": "Phone %d" % (remote_players.size() + 1), "team": remote_players.size() % 2, "character": "santa", "ready": false}
-	var inp := PlayerInput.new()
-	inp.kind = PlayerInput.Kind.NET
-	remote_inputs[id] = inp
-	_broadcast_lobby()
+	# A peer only joins the lobby once its hello arrives (and its join code is right).
+	_pending_kicks[id] = Time.get_ticks_msec() + 10000
 
 
 func _on_peer_disconnected(id: int) -> void:
+	_pending_kicks.erase(id)
+	if remote_players.has(id):
+		log_line("%s left" % remote_players[id].name)
 	remote_players.erase(id)
 	if remote_inputs.has(id):
 		remote_inputs[id].net_clear()
@@ -228,55 +363,71 @@ func _on_peer_disconnected(id: int) -> void:
 	_broadcast_lobby()
 
 
+func _kick_stragglers() -> void:
+	var now := Time.get_ticks_msec()
+	for id in _pending_kicks.keys():
+		if now >= _pending_kicks[id]:
+			_pending_kicks.erase(id)
+			if not remote_players.has(id) and multiplayer.get_peers().has(id):
+				peer.disconnect_peer(id)
+
+
 func _broadcast_lobby() -> void:
+	var leader := leader_id()
+	for id in remote_players:
+		remote_players[id].leader = id == leader
+	lobby_info.dedicated = dedicated
 	lobby_changed.emit()
 	if role == Role.HOST and multiplayer.get_peers().size() > 0:
-		lobby_state.rpc(remote_players)
+		lobby_state.rpc(remote_players, lobby_info)
 
 
-func _on_connected() -> void:
-	status_text = "Connected"
-	_ever_connected = true
-	_reconnect_left = 0.0
-	_last_packet = Time.get_ticks_msec() / 1000.0
-	joined.emit()
-	hello.rpc_id(1, token, my_choice.team, my_choice.character, my_choice.ready)
+# On a dedicated server the earliest arrival still here runs the room (can start without stragglers).
+func leader_id() -> int:
+	if not dedicated:
+		return 0
+	var best := 0
+	var best_order := 1 << 30
+	for id in remote_players:
+		var o: int = remote_players[id].get("order", 0)
+		if o < best_order:
+			best_order = o
+			best = id
+	return best
 
 
-func _on_connection_failed() -> void:
-	role = Role.OFFLINE
-	multiplayer.multiplayer_peer = null
-	if _ever_connected and _reconnect_left > 0.0:
-		status_text = "Reconnecting to the host..."
-	else:
-		status_text = "Couldn't reach the host. Is the game running on the PC?"
-	connection_lost.emit()
-
-
-func _on_server_disconnected() -> void:
-	_drop_and_reconnect("Lost connection, reconnecting...")
-
-
-# Retry button: start over, keeping the token so a running match still recognises this phone.
-func retry() -> void:
-	_reconnect_left = 0.0
-	join(host_address if host_address != "" else web_host_address())
+func set_lobby_info(key: String, value) -> void:
+	if lobby_info.get(key) == value:
+		return
+	lobby_info[key] = value
+	_broadcast_lobby()
 
 
 @rpc("any_peer", "reliable")
-func hello(client_token: String, team: int, character: String, ready: bool) -> void:
+func hello(client_token: String, client_name: String, code: String, team: int, character: String, ready: bool) -> void:
 	if role != Role.HOST:
 		return
 	var id := multiplayer.get_remote_sender_id()
-	if not remote_players.has(id):
+	if server_code != "" and code.strip_edges().to_upper() != server_code:
+		log_line("Refused a join with the wrong code")
+		refused_join.rpc_id(id, "Wrong join code" if code != "" else "This game needs a join code")
+		_pending_kicks[id] = Time.get_ticks_msec() + 1500
 		return
+	_pending_kicks.erase(id)
 	for other in peer_tokens.keys():
 		if peer_tokens[other] == client_token and other != id:
 			_on_peer_disconnected(other)
 			peer.disconnect_peer(other)
 	peer_tokens[id] = client_token
+	var nm := clean_name(client_name)
 	var seat: Dictionary = match_seats.get(client_token, {})
 	if seat.is_empty():
+		_join_order += 1
+		remote_players[id] = {"name": nm if nm != "" else "Player %d" % _join_order, "team": remote_players.size() % 2, "character": "santa", "ready": false, "ping": -1, "order": _join_order}
+		var inp := PlayerInput.new()
+		inp.kind = PlayerInput.Kind.NET
+		remote_inputs[id] = inp
+		log_line("%s joined (%d in the lobby)" % [remote_players[id].name, remote_players.size()])
 		_apply_choice(id, team, character, ready)
 		return
 	remote_players[id] = seat.info.duplicate()
@@ -286,6 +437,7 @@ func hello(client_token: String, team: int, character: String, ready: bool) -> v
 	for c in match_configs:
 		if c.slot == seat.slot:
 			c.peer = id
+	log_line("%s rejoined the match" % remote_players[id].name)
 	_broadcast_lobby()
 	begin_match.rpc_id(id, match_configs, seat.slot)
 
@@ -306,15 +458,19 @@ func left_match() -> void:
 
 
 func send_choice() -> void:
-	if role == Role.CLIENT and multiplayer.multiplayer_peer and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
-		submit_lobby.rpc_id(1, my_choice.team, my_choice.character, my_choice.ready)
+	if role == Role.CLIENT and _connected_now():
+		submit_lobby.rpc_id(1, my_choice.team, my_choice.character, my_choice.ready, my_name)
 
 
 @rpc("any_peer", "reliable")
-func submit_lobby(team: int, character: String, ready: bool) -> void:
+func submit_lobby(team: int, character: String, ready: bool, client_name: String) -> void:
 	if role != Role.HOST:
 		return
-	_apply_choice(multiplayer.get_remote_sender_id(), team, character, ready)
+	var id := multiplayer.get_remote_sender_id()
+	var nm := clean_name(client_name)
+	if remote_players.has(id) and nm != "":
+		remote_players[id].name = nm
+	_apply_choice(id, team, character, ready)
 
 
 func _apply_choice(id: int, team: int, character: String, ready: bool) -> void:
@@ -327,15 +483,119 @@ func _apply_choice(id: int, team: int, character: String, ready: bool) -> void:
 	_broadcast_lobby()
 
 
+# The room leader on a dedicated server can start without waiting for everyone to ready up.
+func request_start() -> void:
+	if role == Role.CLIENT and _connected_now():
+		start_now.rpc_id(1)
+
+
+@rpc("any_peer", "reliable")
+func start_now() -> void:
+	if role == Role.HOST and dedicated and multiplayer.get_remote_sender_id() == leader_id():
+		force_start_requested.emit()
+
+
+@rpc("any_peer", "unreliable")
+func ping_req(client_ms: int, last_rtt: int) -> void:
+	if role != Role.HOST:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if remote_players.has(id) and last_rtt >= 0:
+		var old: int = remote_players[id].get("ping", -1)
+		remote_players[id].ping = last_rtt
+		# Only re-send the lobby for a noticeable change, so pings don't flood it.
+		if lobby_info.get("in_match", false) == false and absi(old - last_rtt) > 15:
+			_broadcast_lobby()
+	ping_ack.rpc_id(id, client_ms, Time.get_ticks_msec())
+
+
+# --- Client side -----------------------------------------------------------------------------
+
+func _on_connected() -> void:
+	status_text = "Connected"
+	_ever_connected = true
+	_reconnect_left = 0.0
+	_last_packet = Time.get_ticks_msec() / 1000.0
+	_clock_samples.clear()
+	_ping_t = 0.0
+	joined.emit()
+	hello.rpc_id(1, token, my_name, join_code, my_choice.team, my_choice.character, my_choice.ready)
+
+
+func _on_connection_failed() -> void:
+	role = Role.OFFLINE
+	multiplayer.multiplayer_peer = null
+	if _ever_connected and _reconnect_left > 0.0:
+		status_text = "Reconnecting to the host..."
+	else:
+		status_text = "Couldn't reach the game server. Is it running?"
+	connection_lost.emit()
+
+
+func _on_server_disconnected() -> void:
+	if refused:
+		role = Role.OFFLINE
+		multiplayer.multiplayer_peer = null
+		connection_lost.emit()
+		return
+	_drop_and_reconnect("Lost connection, reconnecting...")
+
+
+@rpc("authority", "reliable")
+func refused_join(reason: String) -> void:
+	refused = true
+	status_text = reason
+	connection_lost.emit()
+
+
+# Retry button: start over, keeping the token so a running match still recognises this device.
+func retry() -> void:
+	_reconnect_left = 0.0
+	join(host_address if host_address != "" else default_server_url())
+
+
 @rpc("authority", "unreliable")
 func ping() -> void:
 	_last_packet = Time.get_ticks_msec() / 1000.0
 
 
+@rpc("authority", "unreliable")
+func ping_ack(client_ms: int, host_ms: int) -> void:
+	_received(func():
+		var now := Time.get_ticks_msec()
+		var rtt := float(now - client_ms)
+		rtt_ms = rtt if rtt_ms < 0.0 else lerpf(rtt_ms, rtt, 0.3)
+		# NTP-style: the host's clock read halfway through the round trip. Keep the cleanest recent sample.
+		_clock_samples.append([rtt, host_ms + rtt * 0.5 - now])
+		if _clock_samples.size() > 10:
+			_clock_samples.pop_front()
+		var best: Array = _clock_samples[0]
+		for s in _clock_samples:
+			if s[0] < best[0]:
+				best = s
+		clock_offset = best[1] if _clock_samples.size() == 1 else lerpf(clock_offset, best[1], 0.2))
+
+
+func clock_ready() -> bool:
+	return not _clock_samples.is_empty()
+
+
+# How far behind the host's clock other players are shown: enough that the next snapshot has
+# nearly always arrived, more on a slower connection.
+func interp_delay_ms() -> float:
+	return clampf(maxf(rtt_ms, 0.0) * 0.5 + 60.0, float(INTERP_MS), 250.0)
+
+
+# Client: the host's clock right now, in msec.
+func host_now_ms() -> float:
+	return Time.get_ticks_msec() + clock_offset
+
+
 @rpc("authority", "reliable")
-func lobby_state(players: Dictionary) -> void:
+func lobby_state(players: Dictionary, info: Dictionary) -> void:
 	_last_packet = Time.get_ticks_msec() / 1000.0
 	remote_players = players
+	lobby_info = info
 	lobby_changed.emit()
 
 
@@ -349,6 +609,9 @@ func start_remote_match(configs: Array) -> void:
 	for c in configs:
 		if c.has("peer"):
 			begin_match.rpc_id(c.peer, configs, c.slot)
+	lobby_info.countdown = -1
+	set_lobby_info("in_match", true)
+	log_line("Match started with %d players" % configs.size())
 
 
 @rpc("authority", "reliable")
@@ -367,7 +630,9 @@ func end_remote_match() -> void:
 		match_finished.rpc()
 	for id in remote_players:
 		remote_players[id].ready = false
+	lobby_info.in_match = false
 	_broadcast_lobby()
+	log_line("Match over, back to the lobby")
 
 
 @rpc("authority", "reliable")
@@ -376,23 +641,73 @@ func match_finished() -> void:
 	get_tree().change_scene_to_file("res://scenes/client_lobby.tscn")
 
 
+# Client: one input command per physics tick. view_ms is the host time of what this client shows
+# for other players, so the host can check hitscan shots against those positions.
+func send_input(seq: int, move: Vector2, yaw: float, pitch: float, held: int, pressed: int, view_ms: int) -> void:
+	_send(&"client_input", [seq, move, yaw, pitch, held, pressed, view_ms])
+
+
 @rpc("any_peer", "unreliable_ordered")
-func client_input(move: Vector2, yaw: float, pitch: float, held: int, pressed: int) -> void:
+func client_input(seq: int, move: Vector2, yaw: float, pitch: float, held: int, pressed: int, view_ms: int) -> void:
 	if role != Role.HOST:
 		return
 	var inp: PlayerInput = remote_inputs.get(multiplayer.get_remote_sender_id())
 	if inp:
-		inp.net_apply(move, yaw, pitch, held, pressed)
+		inp.net_push(seq, move, yaw, pitch, held, pressed, view_ms)
 
 
 @rpc("authority", "unreliable_ordered")
 func snapshot(data: Array) -> void:
 	_last_packet = Time.get_ticks_msec() / 1000.0
-	var m := get_tree().current_scene
-	if m and m.has_method("apply_snapshot"):
-		m.apply_snapshot(data)
+	_received(func():
+		_snap_count += 1
+		var m := get_tree().current_scene
+		if m and m.has_method("apply_snapshot"):
+			m.apply_snapshot(data))
 
 
 func send_snapshot(data: Array) -> void:
 	if role == Role.HOST and multiplayer.get_peers().size() > 0:
 		snapshot.rpc(data)
+
+
+func count_snapshot_bytes(n: int) -> void:
+	_snap_bytes_acc += n
+
+
+# --- Simulated lag (testing only) --------------------------------------------------------------
+
+func _send(method: StringName, args: Array) -> void:
+	if fake_lag_ms <= 0:
+		callv("rpc_id", [1, method] + args)
+		return
+	_delay(func():
+		if _connected_now():
+			callv("rpc_id", [1, method] + args))
+
+
+func _received(fn: Callable) -> void:
+	if fake_lag_ms <= 0:
+		fn.call()
+	else:
+		_delay(fn)
+
+
+# Half the round trip each way, with some jitter, but never out of order (it's TCP underneath).
+func _delay(fn: Callable) -> void:
+	var half := fake_lag_ms * 0.5
+	var due := Time.get_ticks_msec() + int(half + randf_range(-0.15, 0.15) * half)
+	due = maxi(due, _last_due)
+	_last_due = due
+	_delayed.append([due, fn])
+
+
+func _run_delayed() -> void:
+	var now := Time.get_ticks_msec()
+	while not _delayed.is_empty() and _delayed[0][0] <= now:
+		var item: Array = _delayed.pop_front()
+		item[1].call()
+
+
+func _physics_process(_delta: float) -> void:
+	_run_delayed()

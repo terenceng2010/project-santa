@@ -9,6 +9,8 @@ const PICKUP_SPEED_MULT := 0.85
 const SPAWN_PROTECTION := 10.0
 
 var slot := 0
+# The player's chosen name (online play); empty means "P1 Santa" style labels.
+var display_name := ""
 # Which on-screen view on this machine shows this player, or -1 if none. Set before setup().
 var view_index := -1
 var team := 0
@@ -58,6 +60,19 @@ var net_target_yaw := 0.0
 var net_target_pitch := 0.0
 var shot_count := 0
 var melee_count := 0
+# Client: my own player runs its movement locally (prediction) and the host's snapshots correct it.
+var predicted := false
+var render_offset := Vector3.ZERO
+var _phys_prev := Vector3.ZERO
+var _phys_cur := Vector3.ZERO
+var _pred_active := false
+var pred_input: PlayerInput
+var _reconcile_next: Array = []
+# Client: recent host positions of a remote player, as [host_ms, pos, yaw, pitch], for smooth playback.
+var net_buf: Array = []
+# Host: where this player was over the last ~0.6 s, as [msec, pos], to check remote players' shots.
+var _hist: Array = []
+const HIST_LEN := 40
 
 var sleigh_partner: Player = null
 var is_driver := false
@@ -102,7 +117,7 @@ func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_mat
 	model = ModelBuilder.build(char_id, tc)
 	add_child(model)
 	name_tag = Label3D.new()
-	name_tag.text = "P%d %s" % [slot + 1, stats.name]
+	name_tag.text = label()
 	name_tag.modulate = tc.lightened(0.3)
 	name_tag.outline_size = 8
 	name_tag.font_size = 48
@@ -123,6 +138,12 @@ const MAX_VIEWS := 8
 const OTHER_BODY_BIT := 1 << 17
 const UNSEEN_VIEW_BIT := 1 << 18
 const ALL_VIEW_BITS := (0xFF << 9) | UNSEEN_VIEW_BIT
+
+
+func label() -> String:
+	if display_name != "":
+		return display_name
+	return "P%d %s" % [slot + 1, stats.name]
 
 
 func view_layer_bit() -> int:
@@ -242,7 +263,34 @@ func place_at_spawn() -> void:
 func _physics_process(delta: float) -> void:
 	if puppet:
 		return
-	input.poll()
+	if input.kind == PlayerInput.Kind.NET:
+		# A remote player moves one tick per command they sent, exactly like their own prediction.
+		# A late packet means no step this tick and two next tick, rather than a guessed step.
+		var n := input.pending()
+		if n == 0:
+			_idle_tick(delta)
+		for i in n:
+			input.poll()
+			_tick(delta)
+	else:
+		input.poll()
+		_tick(delta)
+	_record_history()
+
+
+# No command from this remote player this tick: only the clocks that don't depend on them run.
+func _idle_tick(delta: float) -> void:
+	hurt_flash = maxf(0.0, hurt_flash - delta)
+	hit_marker = maxf(0.0, hit_marker - delta)
+	regrab_cooldown = maxf(0.0, regrab_cooldown - delta)
+	protection = maxf(0.0, protection - delta)
+	if dead and not game_match.match_over:
+		respawn_timer -= delta
+		if respawn_timer <= 0.0:
+			_respawn()
+
+
+func _tick(delta: float) -> void:
 	hurt_flash = maxf(0.0, hurt_flash - delta)
 	hit_marker = maxf(0.0, hit_marker - delta)
 	regrab_cooldown = maxf(0.0, regrab_cooldown - delta)
@@ -293,6 +341,61 @@ func _physics_process(delta: float) -> void:
 	else:
 		_move(delta)
 	_weapons(delta)
+
+
+func _record_history() -> void:
+	_hist.append([Time.get_ticks_msec(), global_position])
+	if _hist.size() > HIST_LEN:
+		_hist.pop_front()
+
+
+# Host: this player's position at an earlier host time (msec), for lag-compensated hitscan.
+func position_at(ms: float) -> Vector3:
+	if _hist.is_empty() or ms >= _hist[-1][0]:
+		return global_position
+	if ms <= _hist[0][0]:
+		return _hist[0][1]
+	for i in range(_hist.size() - 1, 0, -1):
+		var a: Array = _hist[i - 1]
+		if a[0] <= ms:
+			var b: Array = _hist[i]
+			var span := float(b[0] - a[0])
+			return a[1].lerp(b[1], (ms - a[0]) / span if span > 0.0 else 1.0)
+	return global_position
+
+
+func can_predict() -> bool:
+	return predicted and not dead and sleigh_partner == null and not game_match.match_over
+
+
+# Client: one tick of my own movement, run ahead of the host. input is fed the same command
+# the host will get, so both sides compute the same thing. replay = re-running unacked commands
+# after a snapshot moved us, which mustn't touch visual-only state.
+func predict_step(delta: float, replay: bool) -> void:
+	var own_input := input
+	input = pred_input
+	input.poll()
+	stagger = maxf(0.0, stagger - delta)
+	var target_zoom := Characters.zoom_of(weapons()[weapon_index])
+	zooming = input.held("zoom") and can_fire() and not swimming and target_zoom > 1.0 and _melee_anim <= 0.0
+	if not replay:
+		zoom_level = move_toward(zoom_level, target_zoom if zooming else 1.0, delta * 12.0)
+		_phys_prev = global_position
+	yaw = wrapf(input.net_yaw, -PI, PI)
+	pitch = clampf(input.net_pitch, deg_to_rad(-85), deg_to_rad(85))
+	rotation.y = yaw
+	_move(delta)
+	input = own_input
+	if not replay:
+		_phys_cur = global_position
+
+
+# Where the camera sits: my predicted player is drawn between physics ticks, plus any correction
+# still being smoothed away; everyone else is already smoothed.
+func _view_pos() -> Vector3:
+	if can_predict():
+		return _phys_prev.lerp(_phys_cur, Engine.get_physics_interpolation_fraction()) + render_offset
+	return global_position
 
 
 func _move(delta: float) -> void:
@@ -372,7 +475,7 @@ func _move(delta: float) -> void:
 				velocity.y = stats.jump * 0.9
 	move_and_slide()
 	_footsteps(delta)
-	if global_position.y < -20.0:
+	if global_position.y < -20.0 and not predicted:
 		die(null)
 
 
@@ -519,11 +622,9 @@ func _shoot(w: Dictionary) -> void:
 		if w.projectile:
 			game_match.spawn_projectile(self, origin + dir * 0.7 - xf.basis.y * 0.15, dir * float(w.speed), w)
 		else:
-			var to := origin + dir * float(w.range)
-			var q := PhysicsRayQueryParameters3D.create(origin, to, 3, excludes)
-			var hit := get_world_3d().direct_space_state.intersect_ray(q)
+			var hit := _hitscan(origin, dir, float(w.range), excludes)
+			var to: Vector3 = hit.get("position", origin + dir * float(w.range))
 			if hit:
-				to = hit.position
 				var c = hit.collider
 				if c is Player:
 					if w.get("heal", false):
@@ -533,6 +634,66 @@ func _shoot(w: Dictionary) -> void:
 					elif c.team != team:
 						c.take_damage(w.damage * Characters.falloff_mult(w, origin.distance_to(to)), self)
 			game_match.spawn_tracer(origin + xf.basis.x * 0.2 - xf.basis.y * 0.2, to, w.color)
+
+
+# A remote player aimed at where they saw everyone, which was a little in the past. So their shots
+# are checked against targets moved back to that moment (capped), and the world as it is now.
+func _hitscan(origin: Vector3, dir: Vector3, length: float, excludes: Array[RID]) -> Dictionary:
+	var space := get_world_3d().direct_space_state
+	var to := origin + dir * length
+	var rewind := 0.0
+	if Net.lag_comp and input and input.kind == PlayerInput.Kind.NET and input.view_ms > 0:
+		rewind = clampf(Time.get_ticks_msec() - input.view_ms, 0.0, Net.MAX_REWIND_MS)
+	if rewind < 20.0:
+		return space.intersect_ray(PhysicsRayQueryParameters3D.create(origin, to, 3, excludes))
+	var world_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(origin, to, 1, excludes))
+	var best := {}
+	var best_d := origin.distance_to(world_hit.position) if world_hit else length
+	if world_hit:
+		best = world_hit
+	# The sleigh is a box that moves with its driver; it is checked where it is now.
+	var now_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(origin, to, 2, excludes))
+	if now_hit and now_hit.collider is Player and now_hit.collider.is_driver:
+		var d := origin.distance_to(now_hit.position)
+		if d < best_d:
+			best_d = d
+			best = now_hit
+	var then := Time.get_ticks_msec() - rewind
+	for p in game_match.players:
+		if p == self or p.dead or p.sleigh_partner or p == sleigh_partner or p.collision_layer == 0:
+			continue
+		var d := _ray_capsule(origin, dir, p.position_at(then), p.capsule.radius, p.capsule.height)
+		if d >= 0.0 and d < best_d:
+			best_d = d
+			best = {"position": origin + dir * d, "collider": p}
+	return best
+
+
+# Distance along a ray (dir normalized) to a standing capsule whose base is at foot, or -1.
+static func _ray_capsule(origin: Vector3, dir: Vector3, foot: Vector3, r: float, h: float) -> float:
+	var a := foot + Vector3(0, r, 0)
+	var b := foot + Vector3(0, maxf(h - r, r), 0)
+	var u := b - a
+	var w0 := origin - a
+	var uu := u.dot(u)
+	var ud := u.dot(dir)
+	var uw := u.dot(w0)
+	var dw := dir.dot(w0)
+	var denom := uu - ud * ud
+	var t := 0.0
+	var s := 0.0
+	if denom > 1e-6:
+		t = (ud * uw - uu * dw) / denom
+		s = clampf((uw + t * ud) / uu, 0.0, 1.0)
+	else:
+		s = 0.0
+	# Closest point on the segment, then the closest point on the ray to it.
+	var c := a + u * s
+	t = maxf(0.0, (c - origin).dot(dir))
+	var dist := (origin + dir * t).distance_to(c)
+	if dist > r:
+		return -1.0
+	return maxf(0.0, t - sqrt(r * r - dist * dist))
 
 
 func _spread(fwd: Vector3, b: Basis, deg: float) -> Vector3:
@@ -545,15 +706,16 @@ func _spread(fwd: Vector3, b: Basis, deg: float) -> Vector3:
 func camera_transform() -> Transform3D:
 	if is_driver:
 		var b := Basis.from_euler(Vector3(pitch * 0.6 - 0.25, yaw, 0))
-		var pos := global_position + Basis(Vector3.UP, yaw) * Vector3(0, 3.4, 7.0)
+		var pos := _view_pos() + Basis(Vector3.UP, yaw) * Vector3(0, 3.4, 7.0)
 		return Transform3D(b, pos)
-	var eye := global_position + Vector3(0, eye_height(), 0)
+	var eye := _view_pos() + Vector3(0, eye_height(), 0)
 	return Transform3D(Basis.from_euler(Vector3(pitch, yaw, 0)), eye)
 
 
 func _process(delta: float) -> void:
 	if puppet:
 		_puppet_smooth(delta)
+	render_offset = render_offset.lerp(Vector3.ZERO, 1.0 - exp(-delta * 10.0))
 	_belly_t = move_toward(_belly_t, 1.0 if belly else 0.0, delta * 6.0)
 	if model and not is_driver:
 		model.visible = protection <= 0.0 or fmod(protection, 0.25) > 0.1
@@ -712,6 +874,9 @@ func _apply_damage(amount: float, attacker: Player) -> void:
 
 # The room hears its own on-screen players at full volume and phone players by distance.
 func _sfx(sound: String, pitch := 1.0, volume_db := 0.0) -> void:
+	# A predicted player's sounds still come from the host's snapshots, so they don't play twice.
+	if predicted:
+		return
 	if input == null or input.kind != PlayerInput.Kind.NET:
 		Sfx.play(sound, pitch, volume_db)
 	else:
@@ -749,6 +914,7 @@ func _respawn() -> void:
 	swimming = false
 	_set_swim_body(false)
 	place_at_spawn()
+	_hist.clear()
 
 
 func enter_sleigh(partner: Player, as_driver: bool) -> void:
@@ -788,18 +954,34 @@ func leave_sleigh() -> void:
 		global_position += Basis(Vector3.UP, rotation.y) * Vector3(2.0, 0.5, 0)
 
 
-func net_state() -> Array:
-	var flags := int(dead) | int(swimming) << 1 | int(belly) << 2 | int(gliding) << 3 | int(is_on_floor()) << 4 		| int(is_driver) << 5 | int(is_passenger) << 6 | int(zooming) << 7
-	var ammo_list := []
+# Sent 30 times a second per player, so it is packed as plain 32-bit floats (about half the size
+# of a mixed array). decode_state turns it back into the readable layout net_apply_state uses.
+func net_state() -> PackedFloat32Array:
+	var flags := int(dead) | int(swimming) << 1 | int(belly) << 2 | int(gliding) << 3 | int(is_on_floor()) << 4 \
+		| int(is_driver) << 5 | int(is_passenger) << 6 | int(zooming) << 7
+	var out := PackedFloat32Array([slot, global_position.x, global_position.y, global_position.z, yaw, pitch,
+		velocity.x, velocity.y, velocity.z, hp, flags, weapon_index, protection, respawn_timer, zoom_level,
+		hurt_flash, hit_marker, shot_count, melee_count, sleigh_partner.slot if sleigh_partner else -1,
+		input.last_seq if input and input.kind == PlayerInput.Kind.NET else -1, air_jumps, stagger])
 	for id in weapons():
-		ammo_list.append(ammo.get(id, -1.0))
-	return [slot, global_position, yaw, pitch, velocity, hp, flags, weapon_index, ammo_list, protection,
-		respawn_timer, zoom_level, hurt_flash, hit_marker, shot_count, melee_count,
-		sleigh_partner.slot if sleigh_partner else -1]
+		out.append(ammo.get(id, -1.0))
+	return out
 
 
-# own = this client's player: it keeps its locally aimed yaw and pitch.
-func net_apply_state(st: Array, own: bool, by_slot: Dictionary) -> void:
+# Indices after decoding: 0 slot, 1 position, 2 yaw, 3 pitch, 4 velocity, 5 hp, 6 flags, 7 weapon,
+# 8 ammo list, 9 protection, 10 respawn timer, 11 zoom, 12 hurt flash, 13 hit marker, 14 shots,
+# 15 melees, 16 sleigh partner slot, 17 last input seq the host used, 18 air jumps, 19 stagger.
+static func decode_state(f: PackedFloat32Array) -> Array:
+	var ammo_list := []
+	for i in range(23, f.size()):
+		ammo_list.append(f[i])
+	return [int(f[0]), Vector3(f[1], f[2], f[3]), f[4], f[5], Vector3(f[6], f[7], f[8]), f[9], int(f[10]),
+		int(f[11]), ammo_list, f[12], f[13], f[14], f[15], f[16], int(f[17]), int(f[18]), int(f[19]),
+		int(f[20]), int(f[21]), f[22]]
+
+
+# own = this client's player: it keeps its locally aimed yaw and pitch. host_ms = the snapshot's host time.
+func net_apply_state(st: Array, own: bool, by_slot: Dictionary, host_ms := 0) -> void:
 	var was_dead := dead
 	var was_swimming := swimming
 	var old_hp := hp
@@ -812,15 +994,19 @@ func net_apply_state(st: Array, own: bool, by_slot: Dictionary) -> void:
 		pitch = st[3]
 	net_target_yaw = st[2]
 	net_target_pitch = st[3]
-	velocity = st[4]
-	hp = st[5]
 	var flags: int = st[6]
+	var predicting: bool = own and predicted and st.size() > 19 and not (flags & 1) and int(st[16]) < 0 \
+		and sleigh_partner == null and not game_match.match_over
+	if not predicting:
+		velocity = st[4]
+		swimming = flags & 2 != 0
+		belly = flags & 4 != 0
+		gliding = flags & 8 != 0
+		zooming = flags & 128 != 0
+		zoom_level = st[11]
+	hp = st[5]
 	dead = flags & 1 != 0
-	swimming = flags & 2 != 0
-	belly = flags & 4 != 0
-	gliding = flags & 8 != 0
 	net_on_floor = flags & 16 != 0
-	zooming = flags & 128 != 0
 	weapon_index = st[7]
 	var ammo_list: Array = st[8]
 	for i in mini(ammo_list.size(), weapons().size()):
@@ -828,7 +1014,6 @@ func net_apply_state(st: Array, own: bool, by_slot: Dictionary) -> void:
 			ammo[weapons()[i]] = ammo_list[i]
 	protection = st[9]
 	respawn_timer = st[10]
-	zoom_level = st[11]
 	hurt_flash = st[12]
 	hit_marker = maxf(hit_marker, st[13])
 	if int(st[14]) != shot_count:
@@ -855,20 +1040,119 @@ func net_apply_state(st: Array, own: bool, by_slot: Dictionary) -> void:
 			Sfx.play("hurt", 1.0, -8.0)
 		if hit_marker > 0.1 and old_marker <= 0.05:
 			Sfx.play("hit", 1.0, -6.0)
-		if swimming and not was_swimming:
+		if (flags & 2 != 0) and not was_swimming:
 			Sfx.play("splash", 1.0, -6.0)
-	if was_dead != dead or global_position.distance_to(net_target) > 6.0:
+	if predicting:
+		# Snapshots land between physics ticks, but re-running movement has to happen inside one
+		# (move_and_slide uses the frame's delta), so the newest one waits for the next tick.
+		_reconcile_next = [st, flags, not _pred_active or was_dead != dead or _reconcile_next.size() > 2 and _reconcile_next[2]]
+		_pred_active = true
+		return
+	if own and predicted:
+		_pred_active = false
+		game_match.pending_cmds.clear()
+	var teleport := was_dead != dead or global_position.distance_to(net_target) > 6.0
+	if teleport:
 		global_position = net_target
+		net_buf.clear()
+	if host_ms > 0:
+		net_buf.append([host_ms, net_target, net_target_yaw, net_target_pitch])
+		if net_buf.size() > 30:
+			net_buf.pop_front()
+
+
+func apply_pending_reconcile() -> void:
+	if _reconcile_next.is_empty():
+		return
+	var r := _reconcile_next
+	_reconcile_next = []
+	_reconcile(r[0], r[1], r[2])
+
+
+# Client, my own predicted player: start from the host's state for the last command it used,
+# re-run the commands it hasn't seen yet, and smooth away whatever difference that makes.
+func _reconcile(st: Array, flags: int, hard: bool) -> void:
+	var ack: int = st[17]
+	var pending: Array = game_match.pending_cmds
+	var acked_held := -1
+	while not pending.is_empty() and pending[0][0] <= ack:
+		acked_held = pending.pop_front()[4]
+	if hard:
+		global_position = st[1]
+		velocity = st[4]
+		_phys_prev = global_position
+		_phys_cur = global_position
+		render_offset = Vector3.ZERO
+		return
+	if acked_held >= 0:
+		input.net_reset_prev(acked_held)
+	var before := global_position
+	var was_swim := swimming
+	global_position = st[1]
+	velocity = st[4]
+	swimming = flags & 2 != 0
+	belly = flags & 4 != 0
+	gliding = flags & 8 != 0
+	air_jumps = st[18]
+	stagger = st[19]
+	if swimming != was_swim:
+		_set_swim_body(swimming)
+	var dt := 1.0 / Engine.physics_ticks_per_second
+	for cmd in pending:
+		game_match.feed_prediction(cmd)
+		predict_step(dt, true)
+	var err := global_position - before
+	if err.length() > 4.0:
+		# Too far to glide (a knock-back, or a long stall): jump straight there.
+		render_offset = Vector3.ZERO
+		_phys_prev = global_position
+		_phys_cur = global_position
+	else:
+		render_offset -= err
+		_phys_prev += err
+		_phys_cur += err
+	game_match.last_correction = err.length()
 
 
 func _puppet_smooth(delta: float) -> void:
-	var k := 1.0 - exp(-delta * 18.0)
-	global_position = global_position.lerp(net_target, k)
-	if not (camera and camera.current):
-		yaw = lerp_angle(yaw, net_target_yaw, k)
-		pitch = lerpf(pitch, net_target_pitch, k)
+	if can_predict():
+		rotation.y = yaw
+		return
+	if not net_buf.is_empty() and Net.clock_ready() and not (camera and camera.current):
+		_play_buffered()
+	else:
+		var k := 1.0 - exp(-delta * 30.0)
+		global_position = global_position.lerp(net_target, k)
+		if not (camera and camera.current):
+			yaw = lerp_angle(yaw, net_target_yaw, k)
+			pitch = lerpf(pitch, net_target_pitch, k)
 	if is_passenger and sleigh_partner:
 		rotation.y = sleigh_partner.yaw
 		model.rotation.y = yaw - sleigh_partner.yaw
 	else:
 		rotation.y = yaw
+
+
+# Show where the host had this player a fixed moment ago, blending the two snapshots around it.
+func _play_buffered() -> void:
+	var t := Net.host_now_ms() - Net.interp_delay_ms()
+	var first: Array = net_buf[0]
+	var last: Array = net_buf[-1]
+	var a: Array = first
+	var b: Array = first
+	if t >= last[0]:
+		a = last
+		b = last
+	elif t > first[0]:
+		for i in range(1, net_buf.size()):
+			if net_buf[i][0] >= t:
+				a = net_buf[i - 1]
+				b = net_buf[i]
+				break
+	var span := float(b[0] - a[0])
+	var f := clampf((t - a[0]) / span, 0.0, 1.0) if span > 0.0 else 1.0
+	global_position = (a[1] as Vector3).lerp(b[1], f)
+	yaw = lerp_angle(a[2], b[2], f)
+	pitch = lerpf(a[3], b[3], f)
+	while net_buf.size() > 2 and net_buf[1][0] < t - 50.0:
+		net_buf.pop_front()
