@@ -113,5 +113,52 @@ func _run() -> void:
 	var recs := {"times": [{"name": "P1 Penguin", "time": 61.25}], "fish": [{"name": "P3 Elf", "fish": 420}]}
 	check(RaceMode.records_text(recs) == "Track record: P1 Penguin 1:01.2     Most fish: P3 Elf 420", "records line for the lobby")
 	print(m.result_text)
+	m.queue_free()
+	await frames(2)
+	await _cave_run()
 	print("RACE TEST DONE, failures: %d" % failures)
 	get_tree().quit(1 if failures > 0 else 0)
+
+
+# A penguin dives into the water lane at Frozen Falls and swims the secret cave to the ski jump.
+func _cave_run() -> void:
+	Game.player_configs = [{"slot": 0, "team": 0, "character": "penguin", "joy": -1}]
+	m = load("res://scenes/match.tscn").instantiate()
+	get_tree().root.add_child(m)
+	await frames(3)
+	m.race.save_records = false
+	var track := m.world as RaceTrack
+	m.race.clock = 0.0
+	await frames(2)
+	var p: Player = m.players[0]
+	check(track.is_in_water(track._cp(track.cave_mouth + 10, track.cave_lat(track.cave_mouth + 10), -5.3)), "cave is full of water")
+	check(not track.is_in_water(track.surface_point(track.cave_mouth + 10, 0.0) + Vector3.UP), "road above the cave is dry")
+	var start := track.cave_dive - 6
+	p.global_position = track.pos[start] + track.right[start] * track.CAVE_LAT_IN + Vector3.DOWN * 1.2
+	p.velocity = Vector3.ZERO
+	p.checkpoint_sample = track.sec_start[16]
+	m.race.racers[0].progress = start
+	var t := 0
+	var deepest := 0.0
+	while t < 60 * 30 and track.sample_near(p.global_position) < track.cave_end + 4:
+		var i := track.sample_near(p.global_position)
+		var j := mini(i + 4, track.sample_count() - 1)
+		var aim := track._cp(j, track.cave_lat(j), (track.CAVE_CEIL + track.CAVE_FLOOR) * 0.5)
+		if i >= track.cave_exit - 1:
+			aim = track._cp(j, track.cave_lat(j), 1.0)
+		var to := aim - p.global_position
+		p.yaw = atan2(-to.x, -to.z)
+		p.pitch = clampf(atan2(to.y, Vector2(to.x, to.z).length()), -0.8, 0.8)
+		p.input.forced["move"] = Vector2(0, 1)
+		p.input.forced["jump"] = i >= track.cave_end - 3 and t % 20 < 10
+		deepest = minf(deepest, p.global_position.y - track.pos[i].y)
+		await get_tree().physics_frame
+		t += 1
+	var secs := t / 60.0
+	var metres := (track.cave_end - start) * RaceTrack.STEP
+	print("cave run: %.1f s for %.0f m (%.1f m/s), deepest %.1f m, dead %s" % [secs, metres, metres / secs, deepest, p.dead])
+	check(not p.dead and t < 60 * 30, "penguin swims the cave and comes out at the ski jump")
+	check(deepest < -4.0, "it really went under the hairpins")
+	check(m.race.racers[0].fish > 0, "and picked up cave fish (%d)" % m.race.racers[0].fish)
+	m.queue_free()
+	await frames(2)

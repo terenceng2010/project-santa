@@ -48,6 +48,25 @@ const SECTIONS := [
 const FINISH_SECTION := 21
 const FINISH_AT := 30.0
 
+# Small jump ramps: section, metres in, centre lateral. Each is RAMP_LEN long and RAMP_H high.
+const RAMPS := [[3, 22.0, 0.0], [5, 14.0, -3.0], [7, 72.0, 3.5], [16, 40.0, 4.0], [21, 8.0, 0.0]]
+const RAMP_LEN := 7.0
+const RAMP_H := 1.3
+const RAMP_HW := 2.3
+
+# The secret cave: the Frozen Falls water lane dives into an ice cave that runs under the last two
+# hairpins with a fast current and comes up through a pool at the start of the ski jump.
+const CAVE_FROM := 17
+const CAVE_TO := 19
+const CAVE_DIVE := 16.0
+const CAVE_EXIT := 12.0
+const CAVE_HW := 1.875
+const CAVE_FLOOR := -7.0
+const CAVE_CEIL := -3.6
+const CAVE_LAT_IN := -6.7
+const CAVE_LAT_OUT := -4.875
+const CAVE_CURRENT := 20.0
+
 # Per-sample data, index = sample number along the track.
 var pos := PackedVector3Array()
 var fwd := PackedVector3Array()
@@ -62,6 +81,11 @@ var sec_start: Array[int] = []
 var checkpoints: Array[int] = []
 var finish_sample := 0
 var start_gate_sample := 0
+# Cave sample range: dive starts in the lane, mouth under the first hairpin, exit pool at the ski jump.
+var cave_dive := 0
+var cave_mouth := 0
+var cave_exit := 0
+var cave_end := 0
 var _grid := {}
 var _mats := {}
 var _tools := {}
@@ -121,6 +145,10 @@ func _lay_centre_line() -> void:
 		if s.kind != "gap" and s.kind != "tunnel":
 			checkpoints.append(sec_start[si])
 	finish_sample = sec_start[FINISH_SECTION] + int(FINISH_AT / STEP)
+	cave_mouth = sec_start[CAVE_FROM]
+	cave_dive = cave_mouth - int(CAVE_DIVE / STEP)
+	cave_exit = sec_start[CAVE_TO]
+	cave_end = cave_exit + int(CAVE_EXIT / STEP)
 	start_gate_sample = sec_start[0] + int(34.0 / STEP)
 
 
@@ -192,6 +220,24 @@ const WET := ["river", "tunnel"]
 
 # Floor height at sample i, lat metres right of centre, relative to the centre line (before banking).
 func floor_off(i: int, lat: float) -> float:
+	return _base_floor(i, lat) + ramp_height(i, lat)
+
+
+func _ramp_at(i: int, lat: float) -> Array:
+	for r in RAMPS:
+		if sec[i] == r[0]:
+			var t: float = (sec_s[i] - r[1]) / RAMP_LEN
+			if t >= 0.0 and t <= 1.0 and absf(lat - r[2]) < RAMP_HW:
+				return [t, 1.0 - smoothstep(RAMP_HW - 0.7, RAMP_HW, absf(lat - r[2]))]
+	return []
+
+
+func ramp_height(i: int, lat: float) -> float:
+	var r := _ramp_at(i, lat)
+	return RAMP_H * r[0] * r[1] if not r.is_empty() else 0.0
+
+
+func _base_floor(i: int, lat: float) -> float:
 	var k := kind_at(i)
 	var hw := width[i] * 0.5
 	var s := sec_s[i]
@@ -214,9 +260,14 @@ func floor_off(i: int, lat: float) -> float:
 			return 3.4 * pow(clampf(absf(lat) / hw, 0.0, 1.0), 2.2) * env
 		"lane":
 			var env := _edge_env(i, ["lane"])
+			var deep := 2.2
+			if i >= cave_dive:
+				# The lane keeps going and dives towards the cave mouth.
+				env = smoothstep(0.0, EASE, s)
+				deep = lerpf(2.2, -CAVE_FLOOR, smoothstep(float(cave_dive), float(cave_mouth), float(i)))
 			var inner := -hw + LANE_W
 			var dip := smoothstep(inner + 0.9, inner - 0.3, lat)
-			return -2.2 * dip * env
+			return -deep * dip * env
 	return 0.0
 
 
@@ -232,7 +283,8 @@ func _wet_at(i: int, lat: float) -> bool:
 	if k == "river" or k == "tunnel":
 		return absf(lat) < width[i] * 0.5 + 0.5 and _edge_env(i, WET) > 0.25
 	if k == "lane":
-		return lat < -width[i] * 0.5 + LANE_W - 0.3 and _edge_env(i, ["lane"]) > 0.3
+		var env := smoothstep(0.0, EASE, sec_s[i]) if i >= cave_dive else _edge_env(i, ["lane"])
+		return lat < -width[i] * 0.5 + LANE_W - 0.3 and env > 0.3
 	return false
 
 
@@ -244,6 +296,30 @@ func ceiling(i: int) -> float:
 	# The roof dips in over the first metres so the current steers swimmers under it, and lifts at the far end.
 	var dip := smoothstep(0.0, 8.0, s) * smoothstep(0.0, 8.0, l - s)
 	return lerpf(3.0, -TUNNEL_CEIL, dip)
+
+
+func cave_lat(i: int) -> float:
+	return lerpf(CAVE_LAT_IN, CAVE_LAT_OUT, smoothstep(float(cave_mouth), float(cave_exit), float(i)))
+
+
+func cave_floor(i: int) -> float:
+	if i < cave_exit:
+		return CAVE_FLOOR
+	return lerpf(CAVE_FLOOR, -2.4, smoothstep(float(cave_exit), float(cave_end), float(i)))
+
+
+# Is p inside the cave tube or its exit pool? Returns the height of the water there, or -INF.
+func cave_water(i: int, p: Vector3) -> float:
+	if i < cave_mouth or i > cave_end:
+		return -INF
+	if absf(lateral(i, p) - cave_lat(i)) > CAVE_HW + 0.3:
+		return -INF
+	var y := p.y - pos[i].y
+	if y < cave_floor(i) - 1.0:
+		return -INF
+	if i < cave_exit:
+		return pos[i].y + CAVE_CEIL if y < CAVE_CEIL + 0.2 else -INF
+	return pos[i].y - WATER_BELOW if y < -WATER_BELOW else -INF
 
 
 # Banked frame: right and up vectors tilted around the forward direction.
@@ -285,12 +361,16 @@ func is_in_water(p: Vector3) -> bool:
 	var i := sample_near(p)
 	if i < 0:
 		return false
+	if cave_water(i, p) > -INF:
+		return true
 	var lat := lateral(i, p)
-	return _wet_at(i, lat) and p.y < water_level(i) and p.y > pos[i].y - TUNNEL_FLOOR - 3.0
+	return _wet_at(i, lat) and p.y < water_level(i) and p.y > pos[i].y + minf(-TUNNEL_FLOOR, CAVE_FLOOR) - 1.0
 
 
 func water_y(p: Vector3) -> float:
 	var i := sample_near(p)
+	if i >= 0 and cave_water(i, p) > -INF:
+		return cave_water(i, p)
 	return water_level(i) if i >= 0 and water_level(i) > -INF else p.y
 
 
@@ -298,6 +378,12 @@ func water_current(p: Vector3) -> Vector3:
 	var i := sample_near(p)
 	if i < 0:
 		return Vector3.ZERO
+	var cw := cave_water(i, p)
+	if cw > -INF:
+		var cf := Vector3(fwd[i].x, 0.0, fwd[i].z).normalized() * CAVE_CURRENT
+		if i >= cave_exit:
+			cf = cf * 0.6 + Vector3.UP * 3.0
+		return cf
 	var speed := 0.0
 	match kind_at(i):
 		"river": speed = 5.0
@@ -313,6 +399,8 @@ func water_current(p: Vector3) -> Vector3:
 			f += Vector3.UP * 3.0
 	elif kind_at(i) == "river" and i + 6 < pos.size() and kind_at(i + 6) == "tunnel":
 		f += Vector3.DOWN * 2.5
+	elif kind_at(i) == "lane" and i >= cave_dive:
+		f = f * 3.5 + Vector3.DOWN * 3.0
 	return f
 
 
@@ -350,6 +438,9 @@ func surface(p: Vector3) -> Dictionary:
 			out.boost = s > 8.0 and s < l - 16.0
 			out.lip = s >= l - 4.0
 			out.slide_drag = 0.05
+	var r := _ramp_at(i, lateral(i, p))
+	if not r.is_empty() and r[0] > 0.6 and r[1] > 0.5:
+		out.lip = true
 	return out
 
 
@@ -404,7 +495,7 @@ func fish_spots() -> Array:
 				var i := a + 4
 				while i < b - 2:
 					var lat := sin(dist[i] * 0.045) * hw * 0.55
-					out.append([surface_point(i, lat) + Vector3.UP * 0.9, false])
+					out.append([surface_point(i, lat) + Vector3.UP * 0.55, false])
 					i += 6
 			"kicker":
 				# An arc through the air off the lip, golden at the top.
@@ -417,7 +508,7 @@ func fish_spots() -> Array:
 					out.append([pp, k == 2 or k == 3])
 				var j := a + 5
 				while j < b - 16:
-					out.append([surface_point(j, 0.0) + Vector3.UP * 0.9, false])
+					out.append([surface_point(j, 0.0) + Vector3.UP * 0.55, false])
 					j += 5
 			"river", "tunnel":
 				var i := a + 3
@@ -441,8 +532,17 @@ func fish_spots() -> Array:
 				while i < b - 4:
 					var lane_lat := -hw + LANE_W * 0.5
 					out.append([pos[i] + right[i] * lane_lat + Vector3.UP * (water_level(i) - 0.7 - pos[i].y), true])
-					out.append([surface_point(i, hw * 0.3) + Vector3.UP * 0.9, false])
+					out.append([surface_point(i, hw * 0.3) + Vector3.UP * 0.55, false])
 					i += 7
+	# Over each jump ramp, an arc of three.
+	for r in RAMPS:
+		var a: int = sec_start[r[0]] + int((r[1] + RAMP_LEN) / STEP)
+		for k in 3:
+			var i := a + 1 + k * 2
+			out.append([surface_point(i, r[2]) + Vector3.UP * (1.8 + 0.6 * float(k == 1)), k == 1])
+	# Big fish all through the secret cave.
+	for i in range(cave_mouth + 3, cave_exit, 6):
+		out.append([_cp(i, cave_lat(i), (CAVE_CEIL + CAVE_FLOOR) * 0.5), true])
 	return out
 
 
@@ -469,6 +569,15 @@ func _m(key: String) -> StandardMaterial3D:
 		"rock":
 			m.albedo_color = Color(0.36, 0.36, 0.42)
 			m.roughness = 0.95
+		"cave":
+			m.albedo_color = Color(0.22, 0.38, 0.6)
+			m.roughness = 0.15
+			m.metallic = 0.3
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		"ramp":
+			m.albedo_color = Color(0.55, 0.78, 1.0)
+			m.roughness = 0.1
+			m.metallic = 0.3
 		"skirt":
 			m.albedo_color = Color(0.8, 0.84, 0.95)
 			m.roughness = 1.0
@@ -505,6 +614,8 @@ func _quad(key: String, a: Vector3, b: Vector3, c: Vector3, d: Vector3, collide 
 
 
 func _floor_key(i: int, lat: float) -> String:
+	if not _ramp_at(i, lat).is_empty() or not _ramp_at(mini(i + 1, pos.size() - 1), lat).is_empty():
+		return "ramp"
 	var k := kind_at(i)
 	match k:
 		"ice", "flume": return "ice"
@@ -541,6 +652,8 @@ func _sweep() -> void:
 			var b := surface_point(i, u1 * hw_i)
 			var c := surface_point(j, u1 * hw_j)
 			var d := surface_point(j, u0 * hw_j)
+			if _cave_hole(i, j, (u0 + u1) * 0.5 * hw_i, (u0 + u1) * 0.5 * hw_j):
+				continue
 			_quad(_floor_key(i, (u0 + u1) * 0.5 * hw_i), a, d, c, b)
 		# Walls, wall tops and a steep snowy skirt falling away below the road.
 		for side: float in [-1.0, 1.0]:
@@ -572,6 +685,7 @@ func _sweep() -> void:
 			var c := pos[j] + right[j] * hw_j + Vector3.UP * cj
 			var d := pos[j] + right[j] * -hw_j + Vector3.UP * cj
 			_quad("rock", a, b, c, d)
+	_cave()
 	# Snow banks across both ends of the track.
 	for end in [0, pos.size() - 1]:
 		var hw := width[end] * 0.5 + 1.5
@@ -613,6 +727,103 @@ func _sweep() -> void:
 	_tools.clear()
 
 
+# Road quads left out: the cave mouth at the end of the water lane, and the exit pool.
+func _cave_hole(i: int, j: int, lat_i: float, lat_j: float) -> bool:
+	if j == cave_mouth:
+		return lat_j < CAVE_LAT_IN + CAVE_HW
+	if i >= cave_exit and i < cave_end:
+		return absf(lat_i - CAVE_LAT_OUT) < CAVE_HW
+	return false
+
+
+func _cp(i: int, lat: float, y: float) -> Vector3:
+	return pos[i] + right[i] * lat + Vector3.UP * y
+
+
+func _road_y(i: int, lat: float) -> float:
+	return surface_point(i, lat).y - pos[i].y
+
+
+func _cave() -> void:
+	var key := "cave"
+	for i in range(cave_mouth, cave_end):
+		var j := i + 1
+		var li := cave_lat(i) - CAVE_HW
+		var ri := cave_lat(i) + CAVE_HW
+		var lj := cave_lat(j) - CAVE_HW
+		var rj := cave_lat(j) + CAVE_HW
+		var exit_i := i >= cave_exit
+		_quad(key, _cp(i, li, cave_floor(i)), _cp(j, lj, cave_floor(j)), _cp(j, rj, cave_floor(j)), _cp(i, ri, cave_floor(i)))
+		var ti_l := _road_y(i, li) if exit_i else CAVE_CEIL
+		var ti_r := _road_y(i, ri) if exit_i else CAVE_CEIL
+		var tj_l := _road_y(j, lj) if exit_i else CAVE_CEIL
+		var tj_r := _road_y(j, rj) if exit_i else CAVE_CEIL
+		_quad(key, _cp(i, li, cave_floor(i)), _cp(i, li, ti_l), _cp(j, lj, tj_l), _cp(j, lj, cave_floor(j)))
+		_quad(key, _cp(i, ri, cave_floor(i)), _cp(j, rj, cave_floor(j)), _cp(j, rj, tj_r), _cp(i, ri, ti_r))
+		if not exit_i:
+			_quad(key, _cp(i, li, CAVE_CEIL), _cp(i, ri, CAVE_CEIL), _cp(j, rj, CAVE_CEIL), _cp(j, lj, CAVE_CEIL))
+	# Back wall of the exit pool, above the cave roof, and the far end of the pool.
+	for e in [cave_exit, cave_end]:
+		var l := cave_lat(e) - CAVE_HW
+		var r := cave_lat(e) + CAVE_HW
+		var bottom := CAVE_CEIL if e == cave_exit else cave_floor(e)
+		_quad(key, _cp(e, l, bottom), _cp(e, r, bottom), _cp(e, r, _road_y(e, r)), _cp(e, l, _road_y(e, l)))
+	# Headwall over the cave mouth, from the roof up to the road and the wall top beside it.
+	var m := cave_mouth
+	var hw := width[m] * 0.5
+	var lo := cave_lat(m) - CAVE_HW
+	var seg := 2.0 * hw / LAT_SEGS
+	var hi := -hw
+	while hi + seg * 0.5 < CAVE_LAT_IN + CAVE_HW:
+		hi += seg
+	_quad(key, _cp(m, lo, CAVE_CEIL), _cp(m, hi, CAVE_CEIL), _cp(m, hi, _road_y(m, hi)), _cp(m, lo, _road_y(m, -hw)))
+	_quad("wall", _cp(m, lo, _road_y(m, -hw)), _cp(m, -hw, _road_y(m, -hw)), _cp(m, -hw, _wall_top(m, -1.0) - 0.2), _cp(m, lo, _wall_top(m, -1.0) - 0.2))
+	# Glowing ice crystals and coloured lights all the way through.
+	var crystal := PrismMesh.new()
+	crystal.size = Vector3(0.35, 1.1, 0.35)
+	var mats := [ModelBuilder.mat(Color(0.3, 0.95, 1.0), 3.0, 0.1), ModelBuilder.mat(Color(0.75, 0.45, 1.0), 3.0, 0.1)]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 314
+	var k := 0
+	for i in range(cave_mouth + 1, cave_exit, 4):
+		var col: Color = mats[k % 2].albedo_color
+		var l := OmniLight3D.new()
+		l.light_color = col
+		l.light_energy = 2.2
+		l.omni_range = 8.0
+		l.position = _cp(i, cave_lat(i), (CAVE_CEIL + CAVE_FLOOR) * 0.5 + 0.6)
+		add_child(l)
+		for c in 3:
+			var mi := MeshInstance3D.new()
+			mi.mesh = crystal
+			mi.material_override = mats[(k + c) % 2]
+			var side := -1.0 if c == 0 else 1.0
+			var at := _cp(i + c, cave_lat(i + c) + side * rng.randf_range(0.6, 1.5), CAVE_CEIL - 0.45)
+			mi.position = at
+			mi.rotation = Vector3(PI + rng.randf_range(-0.3, 0.3), rng.randf() * TAU, 0)
+			mi.scale = Vector3.ONE * rng.randf_range(0.7, 1.4)
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi)
+		k += 1
+	# Icicles hanging over the mouth so it's spotted from the lane.
+	for c in 6:
+		var mi := MeshInstance3D.new()
+		mi.mesh = crystal
+		mi.material_override = mats[c % 2]
+		mi.position = _cp(m, lerpf(lo + 0.3, hi - 0.3, c / 5.0), _road_y(m, -hw) - 0.4) - fwd[m] * 0.3
+		mi.rotation = Vector3(PI, 0, 0)
+		mi.scale = Vector3(1.0, 1.6, 1.0)
+		add_child(mi)
+	# A glow at the mouth so it's spotted from the lane, and one in the exit pool.
+	for at in [_cp(cave_mouth - 2, CAVE_LAT_IN, -1.5), _cp(cave_exit + 2, CAVE_LAT_OUT, -1.5)]:
+		var g := OmniLight3D.new()
+		g.light_color = Color(0.4, 0.95, 1.0)
+		g.light_energy = 3.0
+		g.omni_range = 9.0
+		g.position = at
+		add_child(g)
+
+
 func _water() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -638,6 +849,16 @@ func _water() -> void:
 		var b := Vector3(pos[i].x, wi, pos[i].z) + right[i] * l1i
 		var c := Vector3(pos[j].x, wj, pos[j].z) + right[j] * l1j
 		var d := Vector3(pos[j].x, wj, pos[j].z) + right[j] * l0j
+		for v in [a, d, c, a, c, b]:
+			st.add_vertex(v)
+	# The exit pool at the top of the ski jump.
+	for i in range(cave_exit, cave_end):
+		var j := i + 1
+		var y := -WATER_BELOW
+		var a := _cp(i, cave_lat(i) - CAVE_HW, y)
+		var b := _cp(i, cave_lat(i) + CAVE_HW, y)
+		var c := _cp(j, cave_lat(j) + CAVE_HW, y)
+		var d := _cp(j, cave_lat(j) - CAVE_HW, y)
 		for v in [a, d, c, a, c, b]:
 			st.add_vertex(v)
 	st.generate_normals()
