@@ -16,6 +16,9 @@ const WATER_BELOW := 0.5
 const TUNNEL_FLOOR := 4.6
 const TUNNEL_CEIL := 1.1
 const LANE_W := 3.6
+const KERB_H := 0.25
+# checkpoint_sample once the race is over: respawn in the winter house.
+const LOUNGE := -5
 const BOOST_SPEED := 25.0
 const EASE := 10.0
 
@@ -42,8 +45,8 @@ const SECTIONS := [
 	{"name": "Hairpin 5", "len": 66, "turn": -165, "grade": 0.08, "kind": "ice", "w": 13, "bank": 14},
 	{"name": "Ski jump", "len": 54, "turn": 0, "grade": 0.16, "kind": "kicker", "w": 15},
 	{"name": "The drop", "len": 24, "turn": 0, "grade": 0.5, "kind": "gap", "w": 15},
-	{"name": "Village run", "len": 80, "turn": 0, "grade": 0.04, "kind": "snow", "w": 22},
-	{"name": "Run-out", "len": 40, "turn": 0, "grade": 0.0, "kind": "snow", "w": 26},
+	{"name": "High Street", "len": 80, "turn": 0, "grade": 0.07, "kind": "cobble", "w": 16},
+	{"name": "Town square", "len": 40, "turn": 0, "grade": 0.0, "kind": "cobble", "w": 26},
 ]
 const FINISH_SECTION := 21
 const FINISH_AT := 30.0
@@ -432,6 +435,10 @@ func surface(p: Vector3) -> Dictionary:
 		"bumps":
 			out.slide_drag = 0.16
 			out.run_drag = 0.25
+		"cobble":
+			# Stone setts: a bumpy belly slide, so the high street is a slower, steadier run in.
+			out.slide_drag = 0.4
+			out.run_drag = 0.26
 		"kicker":
 			var s := sec_s[i]
 			var l := section_len(i)
@@ -453,6 +460,8 @@ func out_of_bounds(p: Vector3) -> bool:
 
 func spawn_for(p: Player) -> Array:
 	var cp: int = p.checkpoint_sample
+	if cp == LOUNGE:
+		return lounge_spot(randi() % 8)
 	if cp <= 0:
 		# Start grid: four abreast behind the gate, in slot order.
 		var slots: Array = Game.player_configs.map(func(c): return int(c.slot))
@@ -587,6 +596,17 @@ func _m(key: String) -> StandardMaterial3D:
 			m.roughness = 0.05
 			m.metallic = 0.3
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		"cobble":
+			m.albedo_texture = _cobble_texture()
+			m.normal_enabled = true
+			m.normal_texture = _cobble_normal
+			m.normal_scale = 0.8
+			m.uv1_scale = Vector3.ONE * 0.5
+			m.roughness = 0.42
+			m.metallic_specular = 0.6
+		"kerb":
+			m.albedo_color = Color(0.62, 0.6, 0.58)
+			m.roughness = 0.8
 		"boost":
 			m.albedo_color = Color(1.0, 0.35, 0.02)
 			m.emission_enabled = true
@@ -613,6 +633,14 @@ func _quad(key: String, a: Vector3, b: Vector3, c: Vector3, d: Vector3, collide 
 		_collision.append_array(PackedVector3Array([a, b, c, a, c, d]))
 
 
+func _quad_uv(key: String, v: Array, uv: Array) -> void:
+	var st := _st(key)
+	for k in [0, 1, 2, 0, 2, 3]:
+		st.set_uv(uv[k])
+		st.add_vertex(v[k])
+		_collision.append(v[k])
+
+
 func _floor_key(i: int, lat: float) -> String:
 	if not _ramp_at(i, lat).is_empty() or not _ramp_at(mini(i + 1, pos.size() - 1), lat).is_empty():
 		return "ramp"
@@ -621,6 +649,7 @@ func _floor_key(i: int, lat: float) -> String:
 		"ice", "flume": return "ice"
 		"river", "tunnel": return "bed"
 		"lane": return "bed" if _wet_at(i, lat) else "ice"
+		"cobble": return "cobble"
 	return "snow"
 
 
@@ -633,6 +662,9 @@ func _wall_top(i: int, side: float) -> float:
 		top += 1.2 * absf(sin(PI * sec_s[i] / section_len(i)))
 	if kind_at(i) == "tunnel":
 		top = ceiling(i) + 0.05
+	if kind_at(i) == "cobble":
+		# A stone kerb up to the pavement; the shop fronts behind it hold everyone in.
+		top = KERB_H
 	return top
 
 
@@ -654,7 +686,13 @@ func _sweep() -> void:
 			var d := surface_point(j, u0 * hw_j)
 			if _cave_hole(i, j, (u0 + u1) * 0.5 * hw_i, (u0 + u1) * 0.5 * hw_j):
 				continue
-			_quad(_floor_key(i, (u0 + u1) * 0.5 * hw_i), a, d, c, b)
+			var fk := _floor_key(i, (u0 + u1) * 0.5 * hw_i)
+			if fk == "cobble":
+				# Setts laid in courses across the street, so they follow the road round.
+				var uv := [Vector2(u0 * hw_i, dist[i]), Vector2(u0 * hw_j, dist[j]), Vector2(u1 * hw_j, dist[j]), Vector2(u1 * hw_i, dist[i])]
+				_quad_uv(fk, [a, d, c, b], uv)
+			else:
+				_quad(fk, a, d, c, b)
 		# Walls, wall tops and a steep snowy skirt falling away below the road.
 		for side: float in [-1.0, 1.0]:
 			var ei := surface_point(i, side * hw_i)
@@ -664,6 +702,8 @@ func _sweep() -> void:
 			var oi := ti + right[i] * side * 1.2
 			var oj := tj + right[j] * side * 1.2
 			var key := "rock" if kind_at(i) == "tunnel" else "wall"
+			if kind_at(i) == "cobble":
+				key = "kerb"
 			if side < 0.0:
 				_quad(key, ei, ti, tj, ej)
 				_quad(key, ti, oi, oj, tj)
@@ -686,8 +726,8 @@ func _sweep() -> void:
 			var d := pos[j] + right[j] * -hw_j + Vector3.UP * cj
 			_quad("rock", a, b, c, d)
 	_cave()
-	# Snow banks across both ends of the track.
-	for end in [0, pos.size() - 1]:
+	# A snow bank across the top of the track (the bottom ends at the winter house).
+	for end in [0]:
 		var hw := width[end] * 0.5 + 1.5
 		var body := StaticBody3D.new()
 		body.position = pos[end] + Vector3.UP * 1.5 + fwd[end] * (-1.0 if end == 0 else 1.0)
@@ -718,6 +758,8 @@ func _sweep() -> void:
 	for key in _tools:
 		var st: SurfaceTool = _tools[key]
 		st.generate_normals()
+		if key == "cobble":
+			st.generate_tangents()
 		var mi := MeshInstance3D.new()
 		mi.mesh = st.commit()
 		mi.material_override = _m(key)
@@ -1169,6 +1211,8 @@ func _forest() -> void:
 		var density := 0.75 if td.y < 30.0 else 0.35
 		density += clump.get_noise_2d(x, z) * 0.6
 		var i := sample_near(Vector3(x, td.x, z))
+		if i >= 0 and kind_at(i) == "cobble" and td.y < 28.0:
+			continue
 		if i >= 0 and td.x > pos[i].y + 35.0:
 			density *= 0.3
 		if rng.randf() > density:
@@ -1181,7 +1225,7 @@ func _forest() -> void:
 	# A line of trees just off the road edge on both sides, so the pass feels cut through the woods.
 	var i2 := 4
 	while i2 < pos.size() - 2:
-		if kind_at(i2) != "gap" and kind_at(i2) != "tunnel":
+		if kind_at(i2) != "gap" and kind_at(i2) != "tunnel" and kind_at(i2) != "cobble":
 			for side: float in [-1.0, 1.0]:
 				if rng.randf() < 0.7:
 					var out := width[i2] * 0.5 + rng.randf_range(3.5, 9.0)
@@ -1271,29 +1315,707 @@ func _lamps() -> void:
 			i += 11
 
 
+# --- The village: a cobbled high street sloping down to a town square -------------------------
+# Terraced shops and houses close in on both sides, lamps on the pavements, strings of lights
+# across the street and a big clock hanging out over the road just before the finish.
+
+var _cobble_normal: Texture2D
+
+
+# Granite setts in staggered courses, 256 px for 2 m of road. Height doubles as a normal map.
+func _cobble_texture() -> Texture2D:
+	const N := 256
+	const ROW := 32
+	const GAP := 3
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1257
+	var img := Image.create(N, N, false, Image.FORMAT_RGB8)
+	var bump := Image.create(N, N, false, Image.FORMAT_RGBA8)
+	for r in N / ROW:
+		var count := 5
+		var edges: Array[int] = [0]
+		for k in count - 1:
+			edges.append(int(N * (k + 1) / float(count)) + rng.randi_range(-7, 7))
+		edges.append(N)
+		var shift := rng.randi_range(0, N - 1)
+		var tones: Array[Color] = []
+		for k in count:
+			var v := rng.randf_range(0.36, 0.56)
+			tones.append(Color(v * rng.randf_range(0.97, 1.06), v * 0.98, v * rng.randf_range(0.93, 1.0)))
+		for y in ROW:
+			for x in N:
+				var k := 0
+				while edges[k + 1] <= x:
+					k += 1
+				var dx := mini(x - edges[k], edges[k + 1] - 1 - x)
+				var dy := mini(y, ROW - 1 - y)
+				var d := mini(dx, dy)
+				var px := (x + shift) % N
+				var py := r * ROW + y
+				if d < GAP:
+					img.set_pixel(px, py, Color(0.16, 0.15, 0.14))
+					bump.set_pixel(px, py, Color(0, 0, 0))
+					continue
+				var dome := smoothstep(float(GAP), float(GAP + 7), float(d))
+				var speck := rng.randf_range(-0.05, 0.05)
+				var c := tones[k] * (0.72 + 0.28 * dome) + Color(speck, speck, speck)
+				img.set_pixel(px, py, c)
+				var h := 0.35 + 0.65 * dome
+				bump.set_pixel(px, py, Color(h, h, h))
+	bump.bump_map_to_normal_map(6.0)
+	bump.generate_mipmaps()
+	_cobble_normal = ImageTexture.create_from_image(bump)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+const HOUSE_COLORS := [
+	Color(0.58, 0.24, 0.17), Color(0.93, 0.88, 0.75), Color(0.5, 0.2, 0.14), Color(0.94, 0.94, 0.92),
+	Color(0.66, 0.75, 0.82), Color(0.62, 0.7, 0.6), Color(0.94, 0.94, 0.92), Color(0.86, 0.72, 0.55),
+]
+const AWNINGS := [Color(0.1, 0.3, 0.18), Color(0.45, 0.08, 0.12), Color(0.1, 0.14, 0.32), Color(0.75, 0.55, 0.1)]
+
+
 func _village() -> void:
-	var a: int = sec_start[FINISH_SECTION] + 10
-	var colors := [Color(0.55, 0.3, 0.15), Color(0.6, 0.35, 0.18), Color(0.5, 0.28, 0.14)]
-	var k := 0
-	var i := a
+	var a: int = sec_start[FINISH_SECTION]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1883
+	var lit: Array[Transform3D] = []
+	var dark: Array[Transform3D] = []
+	var timber: Array[Transform3D] = []
+	for side: float in [-1.0, 1.0]:
+		var i := a - 1
+		while i < pos.size() - 1:
+			var w := rng.randf_range(6.0, 9.0)
+			var span := int(round(w / STEP))
+			var c := mini(i + span / 2, pos.size() - 1)
+			_shop(c, side, w, rng, lit, dark, timber)
+			i += span
+	var unit := ModelBuilder.box(Vector3.ONE)
+	_multimesh(unit, ModelBuilder.mat(Color(1.0, 0.72, 0.38), 0.9), lit, Transform3D())
+	_multimesh(unit, ModelBuilder.mat(Color(0.12, 0.14, 0.2), 0.0, 0.2), dark, Transform3D())
+	_multimesh(unit, ModelBuilder.mat(Color(0.14, 0.1, 0.08)), timber, Transform3D())
+	_street_lamps(a)
+	_light_strings(a)
+	_street_clock(a + 4)
+	_winter_house()
+
+
+# One terraced building: a shop on the ground floor, two floors of windows, a snowy roof.
+func _shop(i: int, side: float, w: float, rng: RandomNumberGenerator, lit: Array[Transform3D], dark: Array[Transform3D], timber: Array[Transform3D]) -> void:
+	const DEPTH := 9.0
+	var floors := rng.randi_range(2, 3)
+	var h := 3.4 + floors * 2.8
+	var root := StaticBody3D.new()
+	root.position = pos[i] + right[i] * side * (width[i] * 0.5 + 1.2 + DEPTH * 0.5)
+	root.rotation.y = heading[i]
+	add_child(root)
+	var col: Color = HOUSE_COLORS[rng.randi() % HOUSE_COLORS.size()]
+	var tudor := col.r > 0.9 and col.b > 0.9 and rng.randf() < 0.6
+	var size := Vector3(DEPTH, h + 5.0, w)
+	ModelBuilder.part(root, ModelBuilder.box(size), Vector3(0, h * 0.5 - 2.5, 0), col)
+	var shape := BoxShape3D.new()
+	shape.size = size
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	cs.position = Vector3(0, h * 0.5 - 2.5, 0)
+	root.add_child(cs)
+	# Roof: ridge along the street, or now and then a gable facing it.
+	var roof := MeshInstance3D.new()
+	var pm := PrismMesh.new()
+	var rh := rng.randf_range(2.6, 3.8)
+	if rng.randf() < 0.35:
+		pm.size = Vector3(w + 0.3, rh, DEPTH + 0.6)
+		roof.rotation.y = PI * 0.5
+	else:
+		pm.size = Vector3(DEPTH + 0.8, rh, w + 0.3)
+	roof.mesh = pm
+	roof.position = Vector3(0, h + rh * 0.5, 0)
+	roof.material_override = _m("snow")
+	root.add_child(roof)
+	ModelBuilder.part(root, ModelBuilder.box(Vector3(0.9, 2.0, 0.9)), Vector3(side * 1.5, h + rh * 0.7, w * 0.25), Color(0.45, 0.22, 0.16))
+	var fx := -side * (DEPTH * 0.5 + 0.06)
+	var xf := root.transform
+	# Shop window and awning.
+	var sw := w - 2.6
+	lit.append(xf * Transform3D(Basis().scaled(Vector3(0.1, 2.1, sw)), Vector3(fx, 1.6, -0.4)))
+	var door := Transform3D(Basis().scaled(Vector3(0.12, 2.3, 1.0)), Vector3(fx, 1.15, w * 0.5 - 0.9))
+	dark.append(xf * door)
+	var awn := MeshInstance3D.new()
+	awn.mesh = ModelBuilder.box(Vector3(1.4, 0.12, w - 0.6))
+	awn.position = Vector3(fx - side * 0.6, 3.1, 0)
+	awn.rotation.z = side * 0.3
+	awn.material_override = ModelBuilder.mat(AWNINGS[rng.randi() % AWNINGS.size()])
+	root.add_child(awn)
+	# Upper floors.
+	var cols := maxi(2, int(w / 2.4))
+	for f in floors:
+		var y := 4.9 + f * 2.8
+		for k in cols:
+			var z := lerpf(-w * 0.5, w * 0.5, (k + 0.5) / cols)
+			var t := Transform3D(Basis().scaled(Vector3(0.1, 1.5, 1.1)), Vector3(fx, y, z))
+			(lit if rng.randf() < 0.55 else dark).append(xf * t)
+	if tudor:
+		var fx2 := fx - side * 0.02
+		for k in int(w / 1.3) + 1:
+			var z := -w * 0.5 + k * 1.3
+			timber.append(xf * Transform3D(Basis().scaled(Vector3(0.12, h - 3.6, 0.22)), Vector3(fx2, 3.6 + (h - 3.6) * 0.5, z)))
+		for y in [3.6, h - 0.1]:
+			timber.append(xf * Transform3D(Basis().scaled(Vector3(0.12, 0.25, w)), Vector3(fx2, y, 0)))
+
+
+func _street_lamps(a: int) -> void:
+	var post := ModelBuilder.cyl(0.1, 4.2)
+	var lantern := ModelBuilder.box(Vector3(0.55, 0.7, 0.55))
+	var cap := ModelBuilder.cyl(0.05, 0.35, 0.42)
+	var black := ModelBuilder.mat(Color(0.06, 0.06, 0.07))
+	var glow := ModelBuilder.mat(Color(1.0, 0.82, 0.5), 3.5)
+	var side := 1.0
+	var i := a + 2
 	while i < pos.size() - 2:
+		var root := Node3D.new()
+		root.position = pos[i] + right[i] * side * (width[i] * 0.5 + 0.6) + Vector3.UP * KERB_H
+		add_child(root)
+		for m: Array in [[post, black, 2.1], [lantern, glow, 4.5], [cap, black, 5.0]]:
+			var mi := MeshInstance3D.new()
+			mi.mesh = m[0]
+			mi.material_override = m[1]
+			mi.position.y = m[2]
+			root.add_child(mi)
+		var l := OmniLight3D.new()
+		l.light_color = Color(1.0, 0.78, 0.45)
+		l.light_energy = 1.5
+		l.omni_range = 13.0
+		l.position.y = 4.4
+		root.add_child(l)
+		side = -side
+		i += 6
+
+
+# Strings of coloured bulbs zigzagging across the street.
+func _light_strings(a: int) -> void:
+	var bulb := ModelBuilder.sphere(0.13)
+	bulb.radial_segments = 6
+	bulb.rings = 3
+	var cols := [Color(1.0, 0.2, 0.15), Color(0.2, 0.9, 0.3), Color(1.0, 0.8, 0.2), Color(0.3, 0.5, 1.0)]
+	var sets := [[], [], [], []]
+	var n := 0
+	var i := a + 3
+	while i + 5 < pos.size():
+		var j := i + 5
+		var hw := width[i] * 0.5 + 1.2
+		var p0 := pos[i] + right[i] * -hw + Vector3.UP * 7.0
+		var p1 := pos[j] + right[j] * hw + Vector3.UP * 7.0
+		for k in 18:
+			var t := (k + 0.5) / 18.0
+			var p := p0.lerp(p1, t) + Vector3.DOWN * sin(PI * t) * 1.2
+			sets[n % 4].append(Transform3D(Basis(), p))
+			n += 1
+		i += 7
+	for c in 4:
+		var xf: Array[Transform3D] = []
+		xf.assign(sets[c])
+		_multimesh(bulb, ModelBuilder.mat(cols[c], 3.0), xf, Transform3D())
+
+
+# A big clock on an iron bracket, hung out over the high street from the left-hand shops.
+func _street_clock(i: int) -> void:
+	var hw := width[i] * 0.5 + 1.2
+	var root := Node3D.new()
+	root.position = pos[i] + right[i] * -hw + Vector3.UP * 7.6
+	root.rotation.y = heading[i]
+	add_child(root)
+	var gold := Color(0.85, 0.65, 0.2)
+	ModelBuilder.part(root, ModelBuilder.box(Vector3(5.2, 0.3, 0.3)), Vector3(2.6, 0, 0), Color(0.08, 0.08, 0.08))
+	ModelBuilder.part(root, ModelBuilder.box(Vector3(3.0, 0.15, 0.15)), Vector3(1.2, -1.0, 0), Color(0.08, 0.08, 0.08), Vector3(0, 0, 0.6))
+	var cx := 4.6
+	ModelBuilder.part(root, ModelBuilder.cyl(1.25, 0.5), Vector3(cx, -1.6, 0), Color(0.08, 0.08, 0.1), Vector3(PI * 0.5, 0, 0))
+	ModelBuilder.part(root, ModelBuilder.cyl(1.32, 0.42), Vector3(cx, -1.6, 0), gold, Vector3(PI * 0.5, 0, 0), Vector3.ONE, 0.4)
+	ModelBuilder.part(root, ModelBuilder.box(Vector3(0.5, 0.6, 0.5)), Vector3(cx, 0.1, 0), gold, Vector3.ZERO, Vector3.ONE, 0.4)
+	ModelBuilder.part(root, ModelBuilder.sphere(0.3), Vector3(cx, 0.6, 0), gold, Vector3.ZERO, Vector3.ONE, 0.6)
+	for face: float in [-1.0, 1.0]:
+		var z := face * 0.27
+		ModelBuilder.part(root, ModelBuilder.cyl(1.05, 0.04), Vector3(cx, -1.6, z), Color(0.96, 0.94, 0.86), Vector3(PI * 0.5, 0, 0), Vector3.ONE, 0.8)
+		for k in 12:
+			var ang := TAU * k / 12.0
+			ModelBuilder.part(root, ModelBuilder.box(Vector3(0.08, 0.2, 0.03)), Vector3(cx + sin(ang) * 0.88, -1.6 + cos(ang) * 0.88, z * 1.08), Color(0.05, 0.05, 0.05), Vector3(0, 0, -ang))
+		# Ten to midnight.
+		ModelBuilder.part(root, ModelBuilder.box(Vector3(0.07, 0.6, 0.03)), Vector3(cx, -1.3, z * 1.12), Color(0.05, 0.05, 0.05))
+		ModelBuilder.part(root, ModelBuilder.box(Vector3(0.05, 0.85, 0.03)), Vector3(cx - 0.37, -1.39, z * 1.14), Color(0.05, 0.05, 0.05), Vector3(0, 0, 1.05 * face))
+	var l := OmniLight3D.new()
+	l.light_color = Color(1.0, 0.85, 0.55)
+	l.light_energy = 1.2
+	l.omni_range = 8.0
+	l.position = Vector3(cx, -3.2, 0)
+	root.add_child(l)
+
+
+# The winter house: a two-storey glass house closing off the town square, where everyone warms
+# up after the race. A wood fire and chimney, café tables with tea and hot chocolate, a big
+# Christmas tree with presents, and a board hung from the gallery with both leaderboards.
+# Local frame: -Z goes away from the square, +X is to the right.
+
+const HOUSE_HW := 12.0
+const HOUSE_D := 22.0
+const STOREY := 5.0
+const GALLERY_Z := -11.0
+
+var _house: Node3D
+var _board_order: Label3D
+var _board_fish: Label3D
+
+
+func _hx(local: Vector3) -> Vector3:
+	return _house.transform * local
+
+
+func lounge_spot(k: int) -> Array:
+	var col := k % 4
+	var row := k / 4
+	return [_hx(Vector3(-2.0 + col * 1.5, 0.6, -2.0 - row * 2.2)), heading[pos.size() - 1]]
+
+
+func set_board(order: String, fish_lines: String) -> void:
+	if _board_order:
+		_board_order.text = order
+		_board_fish.text = fish_lines
+
+
+func _glass() -> StandardMaterial3D:
+	if not _mats.has("glass"):
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.75, 0.9, 1.0, 0.16)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.roughness = 0.05
+		m.metallic = 0.3
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_mats["glass"] = m
+	return _mats["glass"]
+
+
+# A box in the house frame; solid ones get collision.
+func _hbox(size: Vector3, at: Vector3, col: Variant, solid := true, rot := Vector3.ZERO, glow := 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = ModelBuilder.box(size)
+	mi.position = at
+	mi.rotation = rot
+	mi.material_override = col if col is Material else ModelBuilder.mat(col, glow)
+	_house.add_child(mi)
+	if solid:
+		var body := StaticBody3D.new()
+		body.position = at
+		body.rotation = rot
+		var cs := CollisionShape3D.new()
+		var sh := BoxShape3D.new()
+		sh.size = size
+		cs.shape = sh
+		body.add_child(cs)
+		_house.add_child(body)
+	return mi
+
+
+func _winter_house() -> void:
+	var e := pos.size() - 1
+	_house = Node3D.new()
+	_house.position = pos[e] + Vector3(fwd[e].x, 0.0, fwd[e].z).normalized() * 1.0
+	_house.rotation.y = heading[e]
+	add_child(_house)
+	var hw := HOUSE_HW
+	var d := HOUSE_D
+	var top := STOREY * 2.0
+	var iron := Color(0.1, 0.24, 0.17)
+	var wood := Color(0.45, 0.28, 0.15)
+	var glass := _glass()
+	# Floors: stone apron in front, then a wooden floor, and the gallery floor over the back half.
+	_hbox(Vector3(hw * 2.0 + 6.0, 1.0, d + 4.0), Vector3(0, -0.5, -d * 0.5), Color(0.5, 0.48, 0.46))
+	_hbox(Vector3(hw * 2.0 - 0.4, 0.06, d - 0.4), Vector3(0, 0.03, -d * 0.5), wood.darkened(0.1), false)
+	var gd := d + GALLERY_Z
+	_hbox(Vector3(hw * 2.0, 0.3, gd), Vector3(0, STOREY, GALLERY_Z - gd * 0.5), wood)
+	# Glass walls with an iron frame; the front has a wide doorway.
+	for side: float in [-1.0, 1.0]:
+		_hbox(Vector3(0.1, top, d), Vector3(side * hw, top * 0.5, -d * 0.5), glass)
+	_hbox(Vector3(hw * 2.0, top, 0.1), Vector3(0, top * 0.5, -d), glass)
+	var door_hw := 3.5
+	var door_h := 4.2
+	for side: float in [-1.0, 1.0]:
+		var w := hw - door_hw
+		_hbox(Vector3(w, top, 0.1), Vector3(side * (door_hw + w * 0.5), top * 0.5, 0), glass)
+	_hbox(Vector3(door_hw * 2.0, top - door_h, 0.1), Vector3(0, door_h + (top - door_h) * 0.5, 0), glass)
+	# Frame: posts round the walls, rails at each storey, a header over the door.
+	var x := -hw
+	while x <= hw + 0.01:
+		for z in [0.0, -d]:
+			_hbox(Vector3(0.25, top, 0.25), Vector3(x, top * 0.5, z), iron, false)
+		x += 3.0
+	var z := 0.0
+	while z >= -d - 0.01:
 		for side: float in [-1.0, 1.0]:
-			var out := width[i] * 0.5 + 9.0
-			var c := pos[i] + right[i] * side * out + Vector3.DOWN * 1.0
-			var root := Node3D.new()
-			root.position = c
-			root.rotation.y = heading[i]
-			add_child(root)
-			ModelBuilder.part(root, ModelBuilder.box(Vector3(7, 4, 6)), Vector3(0, 2, 0), colors[k % 3])
-			var roof := MeshInstance3D.new()
-			var pm := PrismMesh.new()
-			pm.size = Vector3(8.4, 3.0, 7.0)
-			roof.mesh = pm
-			roof.position = Vector3(0, 5.5, 0)
-			roof.material_override = _m("snow")
-			root.add_child(roof)
-			for wx in [-1.8, 1.8]:
-				for wz in [-3.05, 3.05]:
-					ModelBuilder.part(root, ModelBuilder.box(Vector3(1.2, 1.0, 0.1)), Vector3(wx, 2.4, wz), Color(1.0, 0.8, 0.4), Vector3.ZERO, Vector3.ONE, 3.0)
-			k += 1
-		i += 9
+			_hbox(Vector3(0.25, top, 0.25), Vector3(side * hw, top * 0.5, z), iron, false)
+		z -= 3.0
+	for y in [STOREY, top]:
+		for zz in [0.0, -d]:
+			_hbox(Vector3(hw * 2.0, 0.25, 0.25), Vector3(0, y, zz), iron, false)
+		for side: float in [-1.0, 1.0]:
+			_hbox(Vector3(0.25, 0.25, d), Vector3(side * hw, y, -d * 0.5), iron, false)
+	_hbox(Vector3(door_hw * 2.0 + 0.5, 0.3, 0.3), Vector3(0, door_h, 0), iron, false)
+	# Pitched glass roof, ridge running front to back, with iron ribs.
+	var rise := 4.0
+	var slope := atan2(rise, hw)
+	var run := sqrt(hw * hw + rise * rise)
+	for side: float in [-1.0, 1.0]:
+		var at := Vector3(side * hw * 0.5, top + rise * 0.5, -d * 0.5)
+		_hbox(Vector3(run, 0.1, d), at, glass, true, Vector3(0, 0, -side * slope))
+		var k := 0.0
+		while k <= d + 0.01:
+			_hbox(Vector3(run, 0.18, 0.18), Vector3(at.x, at.y + 0.05, -k), iron, false, Vector3(0, 0, -side * slope))
+			k += 3.0
+	for zz in [0.0, -d]:
+		for side: float in [-1.0, 1.0]:
+			_gable(Vector3(0, top, zz), side * hw, rise)
+	_hbox(Vector3(0.3, 0.3, d), Vector3(0, top + rise, -d * 0.5), iron, false)
+	_hbox(Vector3(1.0, 1.2, 0.3), Vector3(0, top + rise + 0.4, 0), Color(0.85, 0.65, 0.2), false, Vector3.ZERO, 0.4)
+	# Stairs up to the gallery along the left wall, and a rail along the gallery edge.
+	var sx := -hw + 1.8
+	var s_from := -1.5
+	var s_to := GALLERY_Z
+	var steps := 14
+	for k in steps:
+		var t0 := float(k) / steps
+		var y1 := STOREY * (k + 1) / steps
+		var zc := lerpf(s_from, s_to, t0 + 0.5 / steps)
+		_hbox(Vector3(3.0, y1, absf(s_to - s_from) / steps + 0.02), Vector3(sx, y1 * 0.5, zc), wood.lightened(0.1))
+	_hbox(Vector3(0.12, 1.0, absf(s_to - s_from)), Vector3(sx + 1.5, 0, (s_from + s_to) * 0.5), iron, false, Vector3(-atan2(STOREY, absf(s_to - s_from)), 0, 0))
+	_hbox(Vector3(hw * 2.0 - 3.6, 1.1, 0.08), Vector3(1.8, STOREY + 0.7, GALLERY_Z + 0.05), glass)
+	_hbox(Vector3(hw * 2.0 - 3.6, 0.12, 0.16), Vector3(1.8, STOREY + 1.25, GALLERY_Z + 0.05), wood, false)
+	# A rug, pendant lamps and the rest of the furniture.
+	_hbox(Vector3(9.0, 0.03, 6.0), Vector3(0, 0.08, -17.5), Color(0.55, 0.1, 0.12), false)
+	for at in [Vector3(-4, 4.2, -5), Vector3(-4, 8.6, -16), Vector3(5, 8.6, -16)]:
+		_pendant(at)
+	_fireplace(Vector3(0, 0, -d + 0.6))
+	_tree(Vector3(7.6, 0, -5.5))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 31
+	for at in [Vector3(-5.5, 0, -4.0), Vector3(-2.5, 0, -7.5), Vector3(-6.0, 0, -8.5), Vector3(-3.5, 0, -14.5), Vector3(3.5, 0, -14.5)]:
+		_cafe_table(at, rng)
+	for at in [Vector3(-7.0, STOREY + 0.15, -15.0), Vector3(-2.0, STOREY + 0.15, -18.0), Vector3(3.0, STOREY + 0.15, -14.0), Vector3(7.5, STOREY + 0.15, -18.0)]:
+		_cafe_table(at, rng)
+	# Sofas by the fire.
+	for side: float in [-1.0, 1.0]:
+		var c := Vector3(side * 3.6, 0, -18.5)
+		_hbox(Vector3(1.0, 0.5, 2.6), c + Vector3(0, 0.25, 0), Color(0.5, 0.08, 0.1))
+		_hbox(Vector3(0.3, 0.9, 2.6), c + Vector3(side * 0.5, 0.75, 0), Color(0.45, 0.07, 0.09), false)
+	_board(Vector3(-1.2, STOREY + 3.6, GALLERY_Z + 0.2))
+	_leds(rise)
+	var l := OmniLight3D.new()
+	l.light_color = Color(1.0, 0.8, 0.55)
+	l.light_energy = 1.0
+	l.omni_range = 16.0
+	l.position = Vector3(0, 3.5, -8.0)
+	_house.add_child(l)
+
+
+# The triangle of glass above the wall at each end, between the wall top and the roof.
+func _gable(base: Vector3, edge: float, rise: float) -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for v in [base, base + Vector3(edge, 0, 0), base + Vector3(0, rise, 0)]:
+		st.add_vertex(v)
+	st.generate_normals()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = _glass()
+	_house.add_child(mi)
+
+
+func _pendant(at: Vector3) -> void:
+	_hbox(Vector3(0.04, 1.6, 0.04), at + Vector3(0, 0.8, 0), Color(0.1, 0.1, 0.1), false)
+	var shade := MeshInstance3D.new()
+	shade.mesh = ModelBuilder.cyl(0.12, 0.4, 0.45)
+	shade.position = at
+	shade.material_override = ModelBuilder.mat(Color(0.1, 0.24, 0.17))
+	_house.add_child(shade)
+	var bulb := MeshInstance3D.new()
+	bulb.mesh = ModelBuilder.sphere(0.15)
+	bulb.position = at + Vector3.DOWN * 0.22
+	bulb.material_override = ModelBuilder.mat(Color(1.0, 0.85, 0.55), 4.0)
+	_house.add_child(bulb)
+	var l := OmniLight3D.new()
+	l.light_color = Color(1.0, 0.8, 0.5)
+	l.light_energy = 0.9
+	l.omni_range = 8.0
+	l.position = at + Vector3.DOWN * 0.6
+	_house.add_child(l)
+
+
+# Brick fireplace on the back wall with a crackling fire, and a chimney stack outside with smoke.
+func _fireplace(at: Vector3) -> void:
+	var brick := Color(0.55, 0.23, 0.16)
+	var stone := Color(0.7, 0.68, 0.64)
+	_hbox(Vector3(4.2, 3.4, 1.2), at + Vector3(0, 1.7, -0.1), brick)
+	_hbox(Vector3(2.2, 1.6, 0.4), at + Vector3(0, 0.85, 0.42), Color(0.06, 0.05, 0.05), false)
+	_hbox(Vector3(4.6, 0.25, 1.5), at + Vector3(0, 2.6, 0.1), stone, false)
+	_hbox(Vector3(4.6, 0.2, 1.8), at + Vector3(0, 0.1, 0.3), stone, false)
+	for k in 3:
+		_hbox(Vector3(1.4, 0.22, 0.22), at + Vector3(-0.3 + k * 0.3, 0.35, 0.5 + k * 0.1), Color(0.35, 0.2, 0.1), false, Vector3(0, 0.4 * (k - 1), 0))
+	var flames := CPUParticles3D.new()
+	var fm := QuadMesh.new()
+	fm.size = Vector2(0.35, 0.5)
+	var fmat := StandardMaterial3D.new()
+	fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fmat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	fmat.vertex_color_use_as_albedo = true
+	fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	fm.material = fmat
+	flames.mesh = fm
+	flames.amount = 40
+	flames.lifetime = 0.7
+	flames.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	flames.emission_box_extents = Vector3(0.6, 0.05, 0.15)
+	flames.direction = Vector3.UP
+	flames.spread = 10.0
+	flames.gravity = Vector3(0, 1.5, 0)
+	flames.initial_velocity_min = 0.5
+	flames.initial_velocity_max = 1.1
+	flames.scale_amount_min = 0.6
+	flames.scale_amount_max = 1.2
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(1.0, 0.85, 0.3, 0.9))
+	ramp.set_color(1, Color(0.9, 0.2, 0.0, 0.0))
+	flames.color_ramp = ramp
+	flames.position = at + Vector3(0, 0.45, 0.55)
+	_house.add_child(flames)
+	var fire := OmniLight3D.new()
+	fire.light_color = Color(1.0, 0.55, 0.2)
+	fire.light_energy = 2.2
+	fire.omni_range = 9.0
+	fire.position = at + Vector3(0, 1.0, 1.4)
+	_house.add_child(fire)
+	var tw := fire.create_tween().set_loops()
+	tw.tween_property(fire, "light_energy", 1.6, 0.13)
+	tw.tween_property(fire, "light_energy", 2.5, 0.09)
+	tw.tween_property(fire, "light_energy", 1.9, 0.17)
+	tw.tween_property(fire, "light_energy", 2.3, 0.11)
+	# The chimney climbs the outside of the back wall and through the roof line.
+	var stack_h := STOREY * 2.0 + 7.0
+	_hbox(Vector3(2.0, stack_h, 1.6), at + Vector3(0, stack_h * 0.5, -1.6), brick)
+	_hbox(Vector3(2.4, 0.4, 2.0), at + Vector3(0, stack_h, -1.6), stone, false)
+	for k in 2:
+		_hbox(Vector3(0.45, 0.7, 0.45), at + Vector3(-0.45 + k * 0.9, stack_h + 0.5, -1.6), Color(0.6, 0.3, 0.2), false)
+	var smoke := CPUParticles3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.5
+	sm.height = 1.0
+	sm.radial_segments = 8
+	sm.rings = 4
+	var smat := StandardMaterial3D.new()
+	smat.vertex_color_use_as_albedo = true
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smat.roughness = 1.0
+	sm.material = smat
+	smoke.mesh = sm
+	smoke.amount = 36
+	smoke.lifetime = 6.0
+	smoke.preprocess = 6.0
+	smoke.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	smoke.emission_sphere_radius = 0.3
+	smoke.direction = Vector3(0.3, 1, 0)
+	smoke.spread = 12.0
+	smoke.gravity = Vector3(0.5, 0.35, 0.2)
+	smoke.initial_velocity_min = 1.0
+	smoke.initial_velocity_max = 1.6
+	var curve := Curve.new()
+	curve.add_point(Vector2(0, 0.5))
+	curve.add_point(Vector2(1, 3.2))
+	smoke.scale_amount_curve = curve
+	var sramp := Gradient.new()
+	sramp.set_color(0, Color(0.75, 0.75, 0.78, 0.6))
+	sramp.set_color(1, Color(0.85, 0.85, 0.9, 0.0))
+	smoke.color_ramp = sramp
+	smoke.position = at + Vector3(0, stack_h + 1.0, -1.6)
+	_house.add_child(smoke)
+
+
+func _tree(at: Vector3) -> void:
+	var t := Node3D.new()
+	t.position = at
+	_house.add_child(t)
+	ModelBuilder.part(t, ModelBuilder.cyl(0.45, 1.6), Vector3(0, 0.8, 0), Color(0.3, 0.18, 0.08))
+	ModelBuilder.part(t, ModelBuilder.cyl(1.3, 0.8, 1.1), Vector3(0, 0.4, 0), Color(0.6, 0.1, 0.1))
+	var cs := CollisionShape3D.new()
+	var sh := CylinderShape3D.new()
+	sh.radius = 1.4
+	sh.height = 12.0
+	cs.shape = sh
+	cs.position.y = 6.0
+	var body := StaticBody3D.new()
+	body.add_child(cs)
+	t.add_child(body)
+	for k in 5:
+		var r := 3.4 - k * 0.65
+		ModelBuilder.part(t, ModelBuilder.cyl(r, 3.0, 0.15), Vector3(0, 2.6 + k * 1.95, 0), Color(0.05, 0.3, 0.13).lightened(k * 0.03))
+	ModelBuilder.part(t, ModelBuilder.sphere(0.5), Vector3(0, 12.6, 0), Color(1.0, 0.85, 0.2), Vector3.ZERO, Vector3.ONE, 4.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 25
+	var cols := [Color(1.0, 0.2, 0.15), Color(1.0, 0.8, 0.2), Color(0.3, 0.5, 1.0), Color(0.9, 0.9, 1.0)]
+	var balls := [[], [], [], []]
+	for k in 90:
+		var y := rng.randf_range(1.6, 11.6)
+		var r := lerpf(3.2, 0.4, (y - 1.6) / 10.0) * 0.9
+		var ang := rng.randf() * TAU
+		balls[k % 4].append(Transform3D(Basis(), _hx(at + Vector3(sin(ang) * r, y, cos(ang) * r))))
+	var ball := ModelBuilder.sphere(0.17)
+	for c in 4:
+		var xf: Array[Transform3D] = []
+		xf.assign(balls[c])
+		_multimesh(ball, ModelBuilder.mat(cols[c], 2.0), xf, Transform3D())
+	# Presents piled round the foot of the tree.
+	var paper := [Color(0.8, 0.1, 0.12), Color(0.1, 0.45, 0.2), Color(0.15, 0.3, 0.75), Color(0.9, 0.75, 0.2), Color(0.95, 0.95, 0.95), Color(0.55, 0.2, 0.6)]
+	for k in 16:
+		var ang := TAU * k / 16.0 + rng.randf_range(-0.15, 0.15)
+		var r := rng.randf_range(2.2, 3.6)
+		var s := Vector3(rng.randf_range(0.5, 1.0), rng.randf_range(0.4, 0.9), rng.randf_range(0.5, 1.0))
+		var p := Node3D.new()
+		p.position = Vector3(sin(ang) * r, s.y * 0.5, cos(ang) * r)
+		p.rotation.y = rng.randf() * TAU
+		t.add_child(p)
+		var c: Color = paper[k % paper.size()]
+		var ribbon: Color = Color(0.95, 0.85, 0.3) if c.r < 0.85 or c.g < 0.7 else Color(0.8, 0.1, 0.12)
+		ModelBuilder.part(p, ModelBuilder.box(s), Vector3.ZERO, c)
+		ModelBuilder.part(p, ModelBuilder.box(Vector3(s.x + 0.02, s.y + 0.02, 0.1)), Vector3.ZERO, ribbon)
+		ModelBuilder.part(p, ModelBuilder.box(Vector3(0.1, s.y + 0.02, s.z + 0.02)), Vector3.ZERO, ribbon)
+		ModelBuilder.part(p, ModelBuilder.sphere(0.1), Vector3(0, s.y * 0.5 + 0.05, 0), ribbon)
+	var l := OmniLight3D.new()
+	l.light_color = Color(1.0, 0.85, 0.6)
+	l.light_energy = 1.4
+	l.omni_range = 10.0
+	l.position = Vector3(0, 5.0, 3.5)
+	t.add_child(l)
+
+
+# A round café table with chairs, a pot of tea, cups of tea and mugs of hot chocolate.
+func _cafe_table(at: Vector3, rng: RandomNumberGenerator) -> void:
+	var t := Node3D.new()
+	t.position = at
+	_house.add_child(t)
+	var dark := Color(0.12, 0.1, 0.1)
+	ModelBuilder.part(t, ModelBuilder.cyl(0.08, 0.9), Vector3(0, 0.45, 0), dark)
+	ModelBuilder.part(t, ModelBuilder.cyl(0.35, 0.05), Vector3(0, 0.03, 0), dark)
+	ModelBuilder.part(t, ModelBuilder.cyl(0.75, 0.06), Vector3(0, 0.92, 0), Color(0.93, 0.92, 0.88))
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var sh := CylinderShape3D.new()
+	sh.radius = 0.75
+	sh.height = 0.95
+	cs.shape = sh
+	cs.position.y = 0.475
+	body.add_child(cs)
+	t.add_child(body)
+	var chairs := rng.randi_range(2, 3)
+	var a0 := rng.randf() * TAU
+	for k in chairs:
+		var ang := a0 + TAU * k / chairs
+		var c := Node3D.new()
+		c.position = Vector3(sin(ang), 0, cos(ang)) * 1.15
+		c.rotation.y = ang
+		t.add_child(c)
+		ModelBuilder.part(c, ModelBuilder.box(Vector3(0.5, 0.06, 0.5)), Vector3(0, 0.5, 0), Color(0.45, 0.28, 0.15))
+		ModelBuilder.part(c, ModelBuilder.box(Vector3(0.5, 0.6, 0.06)), Vector3(0, 0.82, 0.24), Color(0.45, 0.28, 0.15))
+		for lx in [-0.2, 0.2]:
+			for lz in [-0.2, 0.2]:
+				ModelBuilder.part(c, ModelBuilder.box(Vector3(0.04, 0.5, 0.04)), Vector3(lx, 0.25, lz), dark)
+		# Something to drink at each place: tea in a cup and saucer, or hot chocolate with cream.
+		var cup := Vector3(sin(ang), 0, cos(ang)) * 0.45 + Vector3(0, 0.95, 0)
+		if rng.randf() < 0.5:
+			ModelBuilder.part(t, ModelBuilder.cyl(0.15, 0.02), cup, Color(0.97, 0.97, 0.97))
+			ModelBuilder.part(t, ModelBuilder.cyl(0.08, 0.09, 0.1), cup + Vector3(0, 0.055, 0), Color(0.97, 0.97, 0.97))
+			ModelBuilder.part(t, ModelBuilder.cyl(0.092, 0.01), cup + Vector3(0, 0.1, 0), Color(0.6, 0.32, 0.1))
+		else:
+			ModelBuilder.part(t, ModelBuilder.cyl(0.09, 0.16), cup + Vector3(0, 0.08, 0), [Color(0.75, 0.1, 0.12), Color(0.1, 0.4, 0.22), Color(0.95, 0.95, 0.95)][rng.randi() % 3])
+			ModelBuilder.part(t, ModelBuilder.cyl(0.082, 0.01), cup + Vector3(0, 0.16, 0), Color(0.3, 0.16, 0.08))
+			ModelBuilder.part(t, ModelBuilder.sphere(0.075), cup + Vector3(0, 0.18, 0), Color(0.98, 0.96, 0.9), Vector3.ZERO, Vector3(1, 0.6, 1))
+	# Teapot in the middle.
+	ModelBuilder.part(t, ModelBuilder.sphere(0.15), Vector3(0, 1.08, 0), Color(0.95, 0.95, 0.97), Vector3.ZERO, Vector3(1, 0.85, 1))
+	ModelBuilder.part(t, ModelBuilder.cyl(0.025, 0.18, 0.015), Vector3(0.17, 1.12, 0), Color(0.95, 0.95, 0.97), Vector3(0, 0, -0.9))
+	ModelBuilder.part(t, ModelBuilder.sphere(0.04), Vector3(0, 1.21, 0), Color(0.95, 0.95, 0.97))
+
+
+# The leaderboard hung from the gallery rail, facing the door: finish order and fish score.
+func _board(at: Vector3) -> void:
+	_hbox(Vector3(11.0, 4.6, 0.2), at, Color(0.18, 0.12, 0.08), false)
+	_hbox(Vector3(10.4, 4.0, 0.05), at + Vector3(0, 0, 0.12), Color(0.08, 0.16, 0.12), false)
+	for side: float in [-1.0, 1.0]:
+		_hbox(Vector3(0.06, 1.2, 0.06), at + Vector3(side * 5.0, 2.9, 0), Color(0.1, 0.1, 0.1), false)
+	var title := Label3D.new()
+	title.text = "PENGUIN RUN"
+	title.font_size = 72
+	title.pixel_size = 0.01
+	title.outline_size = 12
+	title.modulate = Color(1.0, 0.85, 0.35)
+	title.position = at + Vector3(0, 1.6, 0.16)
+	_house.add_child(title)
+	_board_order = _board_label(at + Vector3(-2.8, -0.3, 0.16), "FINISH ORDER\nResults after the race")
+	_board_fish = _board_label(at + Vector3(2.8, -0.3, 0.16), "FISH SCORE\n")
+
+
+func _board_label(at: Vector3, text: String) -> Label3D:
+	var l := Label3D.new()
+	l.text = text
+	l.font_size = 40
+	l.pixel_size = 0.01
+	l.outline_size = 8
+	l.line_spacing = 2.0
+	l.width = 480.0
+	l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	l.position = at
+	_house.add_child(l)
+	return l
+
+
+# LED strings along the eaves, the roof ridge, the gable edges, the gallery storey line and round
+# the door, in four colours that twinkle in turn.
+func _leds(rise: float) -> void:
+	var hw := HOUSE_HW
+	var d := HOUSE_D
+	var top := STOREY * 2.0
+	var segs: Array = []
+	for side: float in [-1.0, 1.0]:
+		segs.append([Vector3(side * (hw + 0.15), top + 0.1, 0.2), Vector3(side * (hw + 0.15), top + 0.1, -d - 0.2)])
+		segs.append([Vector3(side * (hw + 0.15), STOREY, 0.2), Vector3(side * (hw + 0.15), STOREY, -d - 0.2)])
+		for z in [0.2, -d - 0.2]:
+			segs.append([Vector3(side * (hw + 0.15), top + 0.1, z), Vector3(0, top + rise + 0.2, z)])
+	segs.append([Vector3(0, top + rise + 0.3, 0.2), Vector3(0, top + rise + 0.3, -d - 0.2)])
+	segs.append([Vector3(-hw, STOREY, 0.2), Vector3(hw, STOREY, 0.2)])
+	segs.append([Vector3(-hw, top + 0.1, 0.2), Vector3(hw, top + 0.1, 0.2)])
+	segs.append([Vector3(-3.6, 0.2, 0.25), Vector3(-3.6, 4.35, 0.25)])
+	segs.append([Vector3(3.6, 0.2, 0.25), Vector3(3.6, 4.35, 0.25)])
+	segs.append([Vector3(-3.6, 4.35, 0.25), Vector3(3.6, 4.35, 0.25)])
+	var groups := [[], [], [], []]
+	var n := 0
+	for sg in segs:
+		var a: Vector3 = sg[0]
+		var b: Vector3 = sg[1]
+		var count := maxi(2, int(a.distance_to(b) / 0.45))
+		for k in count + 1:
+			groups[n % 4].append(Transform3D(Basis(), _hx(a.lerp(b, float(k) / count))))
+			n += 1
+	var cols := [Color(1.0, 0.15, 0.2), Color(0.15, 1.0, 0.35), Color(0.25, 0.5, 1.0), Color(1.0, 0.8, 0.25)]
+	var bulb := ModelBuilder.sphere(0.07)
+	bulb.radial_segments = 6
+	bulb.rings = 3
+	for c in 4:
+		var m := StandardMaterial3D.new()
+		m.albedo_color = cols[c]
+		m.emission_enabled = true
+		m.emission = cols[c]
+		m.emission_energy_multiplier = 3.0
+		var xf: Array[Transform3D] = []
+		xf.assign(groups[c])
+		_multimesh(bulb, m, xf, Transform3D())
+		# Twinkle: each colour dims and brightens a quarter-cycle after the last.
+		var tw := _house.create_tween().set_loops()
+		tw.tween_interval(c * 0.4)
+		tw.tween_property(m, "emission_energy_multiplier", 0.6, 0.8)
+		tw.tween_property(m, "emission_energy_multiplier", 3.0, 0.8)
+		tw.tween_interval((3 - c) * 0.4)

@@ -825,6 +825,8 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		_toggle_pause()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ENTER, KEY_KP_ENTER] and race and race.lounging() and not Net.is_client():
+		Game.back_to_menu()
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB and not Net.is_client():
 		toggle_tv_mode()
 	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_BACK and not Net.is_client():

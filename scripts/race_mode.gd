@@ -20,6 +20,7 @@ var track: RaceTrack
 var phase := Phase.COUNTDOWN
 var clock := -COUNTDOWN
 var first_finish := -1.0
+var done_at := -1.0
 var fish: Array[Fish] = []
 # slot -> {progress, fish, combo, combo_t, finish, name}
 var racers := {}
@@ -54,6 +55,8 @@ func racing() -> bool:
 # Host only.
 func tick(delta: float) -> void:
 	if phase == Phase.DONE:
+		# After the race: everyone hangs out in the winter house until the host heads back.
+		clock += delta
 		return
 	var was := clock
 	clock += delta
@@ -166,35 +169,65 @@ func finish_race() -> void:
 	if phase == Phase.DONE:
 		return
 	phase = Phase.DONE
+	done_at = clock
+	# Anyone still out on the course is brought down to the winter house.
+	var k := 0
 	for p in m.players:
-		p.frozen = true
+		p.frozen = false
+		p.checkpoint_sample = RaceTrack.LOUNGE
+		if racers.has(p.slot) and racers[p.slot].finish < 0.0:
+			var at: Array = track.lounge_spot(k)
+			p.global_position = at[0]
+			p.yaw = at[1]
+			p.velocity = Vector3.ZERO
+			k += 1
 	if not Net.is_client() and save_records:
 		_save_records()
 	m.result_text = results_text()
-	m.match_over = true
-	m.end_timer = RESULTS_SECONDS
+	track.set_board(order_text(), fish_text())
 	Sfx.play("capture", 0.8)
 
 
+func lounging() -> bool:
+	return phase == Phase.DONE
+
+
+func results_showing() -> bool:
+	return phase == Phase.DONE and clock - done_at < RESULTS_SECONDS
+
+
 func results_text() -> String:
-	var lines: Array[String] = ["PENGUIN RUN RESULTS", "", "FINISH ORDER"]
+	var lines: Array[String] = ["PENGUIN RUN RESULTS", ""]
+	lines.append(boards_text())
+	if not new_records.is_empty():
+		lines.append("")
+		lines.append_array(new_records)
+	lines.append("")
+	lines.append("Warm up in the winter house at the end of the square!")
+	return "\n".join(lines)
+
+
+func boards_text() -> String:
+	return order_text() + "\n\n" + fish_text()
+
+
+func order_text() -> String:
+	var lines: Array[String] = ["FINISH ORDER"]
 	var k := 1
 	for slot in standings():
 		var r: Dictionary = racers[slot]
 		lines.append("%d.  %s   %s" % [k, r.name, time_text(r.finish) if r.finish >= 0.0 else "DNF (%d%%)" % int(track.progress_fraction(r.progress) * 100.0)])
 		k += 1
-	lines.append("")
-	lines.append("FISH SCORE")
-	k = 1
+	return "\n".join(lines)
+
+
+func fish_text() -> String:
+	var lines: Array[String] = ["FISH SCORE"]
+	var k := 1
 	for slot in fish_board():
 		var r: Dictionary = racers[slot]
 		lines.append("%d.  %s   %d" % [k, r.name, r.fish])
 		k += 1
-	if not new_records.is_empty():
-		lines.append("")
-		lines.append_array(new_records)
-	lines.append("")
-	lines.append("Back to the lobby in %ds" % int(RESULTS_SECONDS))
 	return "\n".join(lines)
 
 
@@ -275,11 +308,14 @@ func net_state() -> Array:
 	for slot in racers:
 		var r: Dictionary = racers[slot]
 		rs.append([slot, r.progress, r.fish, r.combo, r.finish, r.combo_t])
-	return [phase, clock, first_finish, bits, rs]
+	return [phase, clock, first_finish, bits, rs, done_at]
 
 
 func net_apply(d: Array) -> void:
+	var was := phase
 	phase = d[0]
+	if d.size() > 5:
+		done_at = d[5]
 	clock = d[1]
 	first_finish = d[2]
 	var bits: PackedByteArray = d[3]
@@ -299,3 +335,5 @@ func net_apply(d: Array) -> void:
 		r.combo = e[3]
 		r.finish = e[4]
 		r.combo_t = e[5]
+	if phase == Phase.DONE and was != Phase.DONE:
+		track.set_board(order_text(), fish_text())

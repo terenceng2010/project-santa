@@ -99,6 +99,10 @@ func _process(delta: float) -> void:
 	center_label.add_theme_font_size_override("font_size", 110 if race and race.clock < 1.5 and not game_match.match_over else 28)
 	if game_match.match_over:
 		center_label.text = game_match.result_text
+	elif race and race.results_showing():
+		center_label.text = game_match.result_text
+	elif race and race.lounging():
+		center_label.text = ""
 	elif race and race.clock < 0.0:
 		center_label.text = "%d" % ceili(-race.clock) if race.clock < -1.0 else "Get set..."
 	elif race and race.clock < 1.5 and race.clock >= 0.0:
@@ -140,6 +144,10 @@ func _process(delta: float) -> void:
 func _race_top() -> String:
 	var race: RaceMode = game_match.race
 	var r: Dictionary = race.racers.get(player.slot, {})
+	if race.lounging():
+		if Net.is_client():
+			return "Winter house\nThe host takes everyone back to the lobby"
+		return "Winter house\nEnter (or pause menu > Quit to menu): back to the lobby"
 	if r.is_empty():
 		return ""
 	var track := game_match.world as RaceTrack
@@ -173,7 +181,7 @@ func _draw_race_bar() -> void:
 func _draw() -> void:
 	if player == null:
 		return
-	if game_match.race and not game_match.match_over:
+	if game_match.race and not game_match.match_over and not game_match.race.lounging():
 		_draw_race_bar()
 	if game_match.world.is_in_water(player.camera_transform().origin):
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.3, 0.55, 0.35))

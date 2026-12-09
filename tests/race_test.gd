@@ -84,7 +84,7 @@ func _run() -> void:
 	var deaths := {}
 	var t := 0
 	var last_section := {}
-	while t < 60 * 300 and not m.match_over:
+	while t < 60 * 300 and not m.race.lounging():
 		for p in m.players:
 			_steer(p, track)
 			if p.dead and p.respawn_timer > track.respawn_time() - 0.02:
@@ -109,7 +109,13 @@ func _run() -> void:
 	check(m.race.racers[1].finish > 0.0, "reindeer bot finishes the run")
 	check(m.race.racers[0].fish > 0, "penguin picked up fish")
 	check(m.race.racers[0].finish < m.race.racers[1].finish or m.race.racers[1].finish < 0.0, "penguin beats the reindeer")
-	check(m.match_over and m.result_text.contains("FISH SCORE"), "results show both boards")
+	check(m.race.lounging() and m.result_text.contains("FISH SCORE"), "results show both boards")
+	check(not m.players[0].frozen and not m.players[0].is_foe(m.players[1]), "winter house: free to walk about, no fighting")
+	check(track._board_order.text.contains("P1 Penguin") and track._board_fish.text.contains("FISH SCORE"), "the winter house board shows both leaderboards")
+	var house_y := track.pos[track.pos.size() - 1].y
+	await frames(120)
+	var p0: Player = m.players[3]
+	check(p0.global_position.y > house_y - 2.0 and not p0.dead, "racers stay on their feet in the winter house")
 	var recs := {"times": [{"name": "P1 Penguin", "time": 61.25}], "fish": [{"name": "P3 Elf", "fish": 420}]}
 	check(RaceMode.records_text(recs) == "Track record: P1 Penguin 1:01.2     Most fish: P3 Elf 420", "records line for the lobby")
 	print(m.result_text)

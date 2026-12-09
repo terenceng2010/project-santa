@@ -46,8 +46,15 @@ func _run() -> void:
 		["14_cave_mouth", 16, 66.0, -6.7, 0.6, -0.15, 0.0],
 		["15_cave", 17, 24.0, -6.4, -7.2, 0.0, 0.0],
 		["16_cave_exit", 19, 2.0, -4.9, -2.6, 0.5, 0.0],
+		["17_high_street", 20, 22.0, 0.0, 2.5, -0.12, 0.0],
+		["18_street_clock", 21, 2.0, 2.0, 0.5, 0.12, -0.15],
+		["19_town_square", 22, 4.0, 0.0, 1.0, 0.05, 0.0],
 	]
+	# Optional second argument: only shots whose name contains it.
+	var only: String = OS.get_cmdline_user_args()[1] if OS.get_cmdline_user_args().size() > 1 else ""
 	for s in spots:
+		if only != "" and not String(s[0]).contains(only):
+			continue
 		var i: int = track.sec_start[s[1]] + int(s[2] / RaceTrack.STEP)
 		var others := [m.players[1], m.players[2], m.players[3]]
 		for k in others.size():
@@ -63,6 +70,34 @@ func _run() -> void:
 			o.frozen = true
 		await get_tree().create_timer(0.4).timeout
 		await _shot(s[0])
+	# The winter house, after the race so the board is filled in.
+	if only == "" or "house".contains(only) or only.contains("house"):
+		m.race.phase = RaceMode.Phase.RACING
+		m.race.finish_race()
+		await get_tree().create_timer(0.2).timeout
+		var e := track.pos.size() - 1
+		var poses := [
+			["20_house_outside", Vector3(-2, 2.6, 16), 0.0, 0.05],
+			["21_house_door", Vector3(-1, 1.2, 1.5), 0.0, 0.12],
+			["22_house_fire", Vector3(-1, 1.4, -10), 0.0, -0.05],
+			["23_house_gallery", Vector3(-8.5, 6.4, -20.5), -2.6, -0.12],
+			["24_house_board", Vector3(1.8, 2.0, -2), 0.0, 0.35],
+		]
+		var k := 0
+		for o in m.players:
+			var at: Array = track.lounge_spot(k * 2 + 1)
+			o.global_position = at[0]
+			o.yaw = at[1] + PI
+			o.frozen = true
+			k += 1
+		for ps in poses:
+			me.global_position = track._hx(ps[1])
+			me.velocity = Vector3.ZERO
+			me.yaw = track.heading[e] + ps[2]
+			me.pitch = ps[3]
+			me.frozen = true
+			await get_tree().create_timer(0.5).timeout
+			await _shot(ps[0])
 	# TV overview following the leader.
 	m.toggle_tv_mode()
 	await get_tree().create_timer(1.0).timeout

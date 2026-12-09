@@ -220,6 +220,9 @@ func at_home() -> bool:
 
 # Free-for-all modes (the race) make everyone else a foe, whatever team colour they picked.
 func is_foe(other: Player) -> bool:
+	# No fighting in the winter house after a race.
+	if game_match.race and game_match.race.lounging():
+		return false
 	return other != self and (game_match.free_for_all() or other.team != team)
 
 
