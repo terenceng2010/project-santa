@@ -4,6 +4,7 @@ extends Control
 # The host starts the match once everyone, local and remote, is ready.
 
 var status: Label
+var map_label: Label
 var name_label: Label
 var tagline: Label
 var stats_label: Label
@@ -85,6 +86,11 @@ func _build_ui() -> void:
 	title.add_theme_font_size_override("font_size", 54)
 	title.add_theme_color_override("font_color", Color(1, 0.85, 0.3))
 	col.add_child(title)
+	map_label = Label.new()
+	map_label.add_theme_font_size_override("font_size", 22)
+	map_label.add_theme_color_override("font_color", Color(0.6, 0.95, 1.0))
+	map_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	col.add_child(map_label)
 	status = Label.new()
 	status.add_theme_font_size_override("font_size", 22)
 	status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -186,8 +192,11 @@ func _refresh() -> void:
 	tagline.text = c.tagline
 	var names: Array = c.weapons.map(func(w): return Characters.WEAPONS[w].name)
 	stats_label.text = "HP %d    Speed %.1f\n%s" % [int(c.hp), c.speed, ", ".join(names)]
+	var info := Game.map_info()
+	map_label.text = "Map: %s (%s). %s" % [info.name, "Downhill Race" if info.mode == "race" else "Present Heist", info.blurb]
 	for t in 2:
 		var b := team_buttons[t]
+		b.text = ("%s COLOUR" if info.mode == "race" else "%s TEAM") % Game.TEAM_NAMES[t].to_upper()
 		var tc: Color = Game.TEAM_COLORS[t]
 		var on: bool = Net.my_choice.team == t
 		var sb := StyleBoxFlat.new()

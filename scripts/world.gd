@@ -1,5 +1,5 @@
 class_name World
-extends Node3D
+extends Arena
 
 const HALF := 50.0
 const LAKE_R := 20.0
@@ -46,6 +46,18 @@ func spawn_point(team: int) -> Vector3:
 
 func spawn_yaw(team: int) -> float:
 	return PI if team == 0 else 0.0
+
+
+func spawn_for(p: Player) -> Array:
+	return [spawn_point(p.team), spawn_yaw(p.team)]
+
+
+func water_y(_pos: Vector3) -> float:
+	return WATER_Y
+
+
+func bell_spots() -> Array:
+	return BELL_SPOTS
 
 
 func is_in_water(pos: Vector3) -> bool:

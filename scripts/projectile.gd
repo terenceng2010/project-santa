@@ -57,7 +57,7 @@ func _impact(pos: Vector3, collider: Object) -> void:
 	var splash := float(weapon.get("splash", 0.0))
 	if splash > 0.0:
 		game_match.splash(pos, splash, weapon.damage, shooter)
-	elif collider is Player and collider.team != shooter.team:
+	elif collider is Player and is_instance_valid(shooter) and shooter.is_foe(collider):
 		collider.take_damage(weapon.damage, shooter)
 	game_match.spawn_puff(pos, weapon.color, maxf(splash, 0.5))
 	queue_free()

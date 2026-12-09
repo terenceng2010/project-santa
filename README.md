@@ -24,6 +24,22 @@ C:\software\Godot_v4.7.2-stable_win64.exe --path C:\Projects\project-santa
 - If the carrier is splatted, the present drops. Anyone can pick it up; a team touching its own dropped present sends it home. Untouched drops go back where they came from after 15 s.
 - Most presents at home after 5 minutes wins. Both teams need at least one player to start.
 
+## Mode: Penguin Run (downhill race)
+
+![Penguin Run hairpin](docs/penguin_run_hairpin.png)
+
+Pick the map in character select: **Tab** (or a gamepad's **Back/Select**, or click the map line) switches between Frozen Lake (Present Heist) and Penguin Run. Phones see the choice in their lobby. In the race it's every player for themselves, so it starts as soon as everyone is ready, whatever colour they picked. Every character can race, but the track is built for penguins.
+
+- A one-way run of about 1.5 km and 170 m of drop down an alpine pass at dusk: the summit start, a chute, banked icy hairpins with street lamps, a mogul field, a big kicker over a gorge, a glacier river, an underwater tunnel through the mountain, a bobsled flume, an ice run with a water lane down one side, two more hairpins, a ski jump, and the village finish arch.
+- Downhill uses momentum: slopes speed you up, ice is slippery and fast, snow grips, moguls throw you about. You steer where you look. Penguins toboggan on their bellies the whole way (up to 32 m/s), porpoise out of the water, and **hold jump in the air to flap-glide** (a slow fall with a little push; they can't really fly). Reindeer still glide and Elves still double jump.
+- Orange arrows before each jump are boost pads that launch everyone over the gap. Rivers and the tunnel have a current that carries even a Snowman along, and the tunnel pulls you under the rock at its mouth.
+- Fish line the track: blue ones are 10 points and golden ones 50, with the golden ones on the risky lines (in the air, in the tunnel, high on the flume walls, in the water lane). Grab fish within 2 s of each other for a combo: x2 after 3, x3 after 6. Fish come back 8 s after someone takes them.
+- Weapons are on with full damage. A splatted racer is back at their last checkpoint (one per section) after 2 s with 3 s of protection. Falling off the mountain does the same. Ammo bells sit along the track.
+- The HUD shows your place, fish, time, the section you're in, and a progress strip with a dot per racer. The TV overview chases the leader.
+- The race ends when everyone has finished, 60 s after the first finisher, or after 7 minutes. The results show two boards: **finish order** with times, and **fish score**. The host keeps the top 5 times and fish scores in `user://penguin_run_records.json` and shows the best of each in the lobby.
+
+![Bobsled flume](docs/penguin_run_flume.png)
+
 ## Characters
 
 | | HP | Speed | Weapons | Special |
@@ -83,9 +99,11 @@ Notes:
 - A second copy of the game can join as a client for testing: `Godot... --path . -- --client 127.0.0.1`.
 - `build/windows/ProjectSanta.exe` (from `--export-release "Windows Desktop"`) also hosts, and finds the web build in `build/web`.
 
-## Map
+## Maps
 
-Night-time snowfield with a frozen lake around a lit Christmas tree island. Three holes in the ice lead to open water (only the Penguin is quick in there). Underwater channels run from the lake to a pool at each home base. Everyone swims where they look, so any character can dive in (look down and swim), but the Penguin is by far the fastest. Bases sit at each end with snow walls and side forts for cover.
+**Frozen Lake** (Present Heist): night-time snowfield with a frozen lake around a lit Christmas tree island. Three holes in the ice lead to open water (only the Penguin is quick in there). Underwater channels run from the lake to a pool at each home base. Everyone swims where they look, so any character can dive in (look down and swim), but the Penguin is by far the fastest. Bases sit at each end with snow walls and side forts for cover.
+
+**Penguin Run** (race): see above. The whole track is generated in `scripts/race_track.gd` from a list of sections (length, turn, grade, kind, width, bank), so it's easy to reshape.
 
 ## Code layout
 
@@ -95,16 +113,20 @@ Night-time snowfield with a frozen lake around a lit Christmas tree island. Thre
 - `scripts/net.gd`: hosting, joining, lobby sync and input/snapshot messages (WebSocket).
 - `scripts/web_server.gd`: serves the web build to phones. `scripts/client_lobby.gd`: phone character select. `scripts/touch_controls.gd`: on-screen phone controls.
 - `scripts/player.gd`: movement, swimming, ice, shooting, damage, respawn.
-- `scripts/world.gd`: the map, built in code.
+- `scripts/arena.gd`: the base class every map extends (spawns, water, ice, downhill physics switch).
+- `scripts/world.gd`: the Frozen Lake map, built in code.
+- `scripts/race_track.gd`: the Penguin Run track, generated from its section list. `scripts/race_mode.gd`: countdown, checkpoints, fish and combos, finish order, results and records. `scripts/fish.gd`: the fish pickups.
 - `scripts/model_builder.gd`: low-poly character models from primitives, with joints for the walk animation.
 - `scripts/weapon_models.gd`: low-poly weapon props, held in hand and shown in first person.
 - `scripts/sfx.gd`: placeholder sound effects synthesised in code (no audio files yet).
 - `tests/net_test.tscn`: two-process network test (run with `-- host`, then another copy with `-- client`; add `--ws-port 8911` to both when the game is already running).
 - `tests/crowd_test.tscn`: a 16-player match, well past the old 8-slot limit.
+- `tests/race_test.tscn`: builds the race track, checks its shape, and lets bots race it end to end (run with `--fixed-fps 60` so it runs faster than real time). `tests/net_race_test.tscn`: two-process check that a client gets the race (`-- host --ws-port 8912`, then `-- client --ws-port 8912`). `tests/race_shot.tscn`: renders screenshots along the track.
 - `tests/smoke_test.tscn`: headless rules test. `tests/screenshot.tscn`: renders 4-player screenshots. `tests/perf_test.tscn`: frame-time check while firing.
 
 ```
 C:\software\Godot_v4.7.2-stable_win64_console.exe --headless --path . res://tests/smoke_test.tscn
+C:\software\Godot_v4.7.2-stable_win64_console.exe --headless --fixed-fps 60 --path . res://tests/race_test.tscn
 ```
 
 Uses the GL Compatibility renderer and no C#, so the web export works.

@@ -13,6 +13,8 @@ var phones_label: Label
 var countdown_label: Label
 var countdown := -1.0
 var _t := 0.0
+var sub_label: Label
+var map_button: Button
 
 
 func _ready() -> void:
@@ -93,12 +95,22 @@ func _build_layout() -> void:
 	title.add_theme_color_override("font_outline_color", Color(0.5, 0.05, 0.05))
 	title.add_theme_constant_override("outline_size", 10)
 	v.add_child(title)
-	var sub := Label.new()
-	sub.text = "Grab the presents under the tree. Bring them home. Most presents in 5 minutes wins."
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 20)
-	sub.add_theme_color_override("font_color", Color(0.8, 0.86, 1))
-	v.add_child(sub)
+	# Map picker: Tab, a gamepad's Back/Select button, or click it.
+	map_button = Button.new()
+	map_button.flat = true
+	map_button.focus_mode = Control.FOCUS_NONE
+	map_button.add_theme_font_size_override("font_size", 26)
+	map_button.add_theme_color_override("font_color", Color(0.6, 0.95, 1.0))
+	map_button.add_theme_color_override("font_hover_color", Color(0.8, 1.0, 1.0))
+	map_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	map_button.pressed.connect(_cycle_map)
+	v.add_child(map_button)
+	sub_label = Label.new()
+	sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub_label.add_theme_font_size_override("font_size", 20)
+	sub_label.add_theme_color_override("font_color", Color(0.8, 0.86, 1))
+	v.add_child(sub_label)
+	_refresh_map()
 
 	var row := HBoxContainer.new()
 	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -259,6 +271,8 @@ func _update_card(i: int) -> void:
 	card.name.text = "<   %s   >" % c.name if not s.ready else c.name
 	card.tagline.text = c.tagline
 	card.team.text = ("^  %s TEAM  v" if not s.ready else "%s TEAM") % Game.TEAM_NAMES[s.team].to_upper()
+	if Game.is_race():
+		card.team.text = ("^  %s colour  v" if not s.ready else "%s colour") % Game.TEAM_NAMES[s.team]
 	card.team.add_theme_color_override("font_color", tc.lightened(0.35))
 	if s.ready:
 		card.status.text = "READY!"
@@ -367,16 +381,18 @@ func _update_start(delta: float) -> void:
 	for s in joined:
 		teams[s.team] = true
 	var all_ready := not joined.is_empty() and joined.all(func(s): return s.ready)
+	# The race is every player for themselves, so it doesn't need both teams.
+	var teams_ok := teams.size() == 2 or Game.is_race()
 	if joined.is_empty():
 		footer.text = "Press your join button to jump in"
-	elif teams.size() < 2:
+	elif not teams_ok:
 		footer.text = "Both teams need at least one player"
 	elif not all_ready:
 		footer.text = "Waiting for everyone to get ready"
 	else:
 		footer.text = "Here we go!"
 
-	if all_ready and teams.size() == 2:
+	if all_ready and teams_ok:
 		if countdown < 0.0:
 			countdown = COUNTDOWN
 		var before := ceili(countdown)
@@ -413,9 +429,31 @@ func _start() -> void:
 			next_slot += 1
 		var p: Dictionary = Net.remote_players[id]
 		configs.append({"slot": free.pop_front(), "team": p.team, "character": p.character, "joy": -1, "peer": id})
+	for c in configs:
+		c.map = Game.map_id
 	set_process(false)
 	Net.start_remote_match(configs)
 	Game.start_match(configs)
+
+
+func _cycle_map() -> void:
+	if countdown >= 0.0:
+		return
+	Game.cycle_map()
+	Net.set_map(Game.map_id)
+	Sfx.play("jingle", 1.1, -6.0)
+	_refresh_map()
+
+
+func _refresh_map() -> void:
+	var info := Game.map_info()
+	var mode := "Downhill Race" if info.mode == "race" else "Present Heist"
+	map_button.text = "<  Map: %s  (%s)  >     Tab / Select to change" % [info.name, mode]
+	sub_label.text = info.blurb
+	if info.mode == "race":
+		sub_label.text += "\n" + RaceMode.records_text(RaceMode.load_records())
+	for i in cards.size():
+		_update_card(i)
 
 
 func _open_debug() -> void:
@@ -425,3 +463,7 @@ func _open_debug() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F1:
 		_open_debug()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB:
+		_cycle_map()
+	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_BACK:
+		_cycle_map()

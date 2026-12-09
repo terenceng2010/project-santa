@@ -2,11 +2,9 @@ class_name Player
 extends CharacterBody3D
 
 const GRAVITY := 20.0
-const RESPAWN_TIME := 4.0
 const SLEIGH_SPEED := 18.0
 const SLEIGH_SEAT := Vector3(0, 0.55, 1.2)
 const PICKUP_SPEED_MULT := 0.85
-const SPAWN_PROTECTION := 10.0
 
 var slot := 0
 # Which on-screen view on this machine shows this player, or -1 if none. Set before setup().
@@ -16,7 +14,7 @@ var char_id := "santa"
 var stats: Dictionary
 var input: PlayerInput
 var game_match: Node
-var world: World
+var world: Arena
 var camera: Camera3D
 var hud: Control
 
@@ -49,6 +47,9 @@ var _melee_anim := 0.0
 var _recoil := 0.0
 var _anim_t := 0.0
 var zooming := false
+# Race: held still on the start grid during the countdown, and where to respawn.
+var frozen := false
+var checkpoint_sample := 0
 var zoom_level := 1.0
 # Network: on clients every player is a puppet driven by host snapshots.
 var puppet := false
@@ -74,7 +75,7 @@ var view_root: Node3D
 var view_models := {}
 
 
-func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_match: Node, p_world: World) -> void:
+func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_match: Node, p_world: Arena) -> void:
 	slot = p_slot
 	team = p_team
 	char_id = p_char
@@ -211,8 +212,15 @@ func out_of_ammo() -> bool:
 
 
 func at_home() -> bool:
+	if not world.has_bases():
+		return false
 	var c := world.base_center(team)
 	return Vector2(global_position.x - c.x, global_position.z - c.z).length() < AMMO_REFILL_RADIUS
+
+
+# Free-for-all modes (the race) make everyone else a foe, whatever team colour they picked.
+func is_foe(other: Player) -> bool:
+	return other != self and (game_match.free_for_all() or other.team != team)
 
 
 func current_weapon() -> Dictionary:
@@ -232,8 +240,9 @@ func center() -> Vector3:
 
 
 func place_at_spawn() -> void:
-	global_position = world.spawn_point(team)
-	yaw = world.spawn_yaw(team)
+	var sp: Array = world.spawn_for(self)
+	global_position = sp[0]
+	yaw = sp[1]
 	pitch = 0.0
 	velocity = Vector3.ZERO
 	rotation.y = yaw
@@ -268,6 +277,11 @@ func _physics_process(delta: float) -> void:
 		var lk := input.look(delta) / zoom_level
 		yaw = wrapf(yaw + lk.x, -PI, PI)
 		pitch = clampf(pitch + lk.y, deg_to_rad(-85), deg_to_rad(85))
+
+	if frozen:
+		velocity = Vector3.ZERO
+		rotation.y = yaw
+		return
 
 	if input.just("drop") and carrying:
 		game_match.drop_carried(self)
@@ -327,12 +341,18 @@ func _move(delta: float) -> void:
 		var swim_speed: float = speed * stats.swim
 		# Everyone swims where they look, so any character can dive into the channels.
 		var look_basis := Basis.from_euler(Vector3(pitch, yaw, 0))
-		var target := look_basis * Vector3(mv.x, 0, -mv.y) * swim_speed
+		var target := look_basis * Vector3(mv.x, 0, -mv.y) * swim_speed + world.water_current(global_position)
 		velocity = velocity.lerp(target, clampf(5.0 * delta, 0.0, 1.0))
 		if mv == Vector2.ZERO:
-			var float_y: float = World.WATER_Y - stats.radius - 0.3
+			var float_y: float = world.water_y(global_position) - stats.radius - 0.3
 			velocity.y = lerpf(velocity.y, clampf((float_y - global_position.y) * 3.0, -2.0, 2.0), 3.0 * delta)
-		if input.just("jump") and global_position.y > World.WATER_Y - stats.radius * 2.0 - 0.6:			velocity.y = 8.5
+		if input.just("jump") and global_position.y > world.water_y(global_position) - stats.radius * 2.0 - 0.6:
+			velocity.y = 8.5
+			# Downhill, a fast penguin porpoises out of the water.
+			if world.downhill() and stats.get("ice_slide", false):
+				velocity.y = 10.5
+	elif world.downhill():
+		_move_downhill(delta, mv, dir, speed)
 	else:
 		var on_ice := is_on_floor() and world.is_on_ice(global_position)
 		var was_belly := belly
@@ -372,8 +392,98 @@ func _move(delta: float) -> void:
 				velocity.y = stats.jump * 0.9
 	move_and_slide()
 	_footsteps(delta)
-	if global_position.y < -20.0:
+	if world.out_of_bounds(global_position):
 		die(null)
+
+
+# Downhill maps: momentum physics. Slopes speed you up, each surface has its own grip, you steer
+# where you look, and penguins toboggan on their bellies everywhere. Movement only: sounds go
+# through _sfx and falling off the mountain is handled by the caller.
+const DOWNHILL_MAX := {"slide": 32.0, "run": 24.0}
+
+
+func _move_downhill(delta: float, mv: Vector2, dir: Vector3, speed: float) -> void:
+	var surf: Dictionary = world.surface(global_position)
+	var on_floor := is_on_floor()
+	var penguin: bool = stats.get("ice_slide", false)
+	var hv := Vector3(velocity.x, 0, velocity.z)
+	var hs := hv.length()
+	var was_belly := belly
+	if on_floor:
+		belly = penguin and (hs > 3.0 or surf.ice)
+	elif not penguin:
+		belly = false
+	if belly and not was_belly:
+		_sfx("slide")
+	var sliding: bool = belly or surf.ice
+	var control := 0.1 if stagger > 0.0 else 1.0
+	if on_floor:
+		gliding = false
+		_glide_snd = 0.0
+		air_jumps = 1 if stats.get("double_jump", false) else 0
+		# Gravity along the slope.
+		var g := Vector3(0, -GRAVITY, 0).slide(get_floor_normal())
+		hv += Vector3(g.x, 0, g.z) * (1.0 if sliding else 0.8) * delta
+		var drag: float = surf.slide_drag if sliding else surf.run_drag
+		hv *= maxf(0.0, 1.0 - drag * delta)
+		var steer := 8.0
+		var push := 30.0
+		var top := speed
+		if belly:
+			steer = 1.8 if surf.ice else 2.6
+			push = 8.0
+			top = speed * 1.6
+		elif surf.ice:
+			steer = 1.6
+			push = 4.0
+		if mv != Vector2.ZERO:
+			var d := dir.normalized()
+			if hs > 0.5:
+				var ang := Vector3(hv.x, 0, hv.z).signed_angle_to(d, Vector3.UP)
+				var mx := steer * control * delta
+				hv = hv.rotated(Vector3.UP, clampf(ang, -mx, mx))
+			var along := hv.dot(d)
+			if along < top:
+				hv += d * minf(push * control * delta, top - along)
+			if sliding and mv.y < -0.5:
+				hv *= maxf(0.0, 1.0 - 1.5 * delta)
+		elif not sliding:
+			hv = hv.move_toward(Vector3.ZERO, 20.0 * delta)
+		if surf.boost:
+			var f: Vector3 = surf.dir
+			var fs := hv.dot(f)
+			if fs < RaceTrack.BOOST_SPEED:
+				hv += f * (RaceTrack.BOOST_SPEED - fs)
+		if surf.lip:
+			velocity.y = maxf(velocity.y, hv.length() * 0.3)
+		if input.just("jump"):
+			velocity.y = stats.jump
+	else:
+		# A little air control, plus each class's own trick.
+		if mv != Vector2.ZERO and hs > 0.5:
+			var ang := hv.signed_angle_to(dir.normalized(), Vector3.UP)
+			var mx := 0.8 * delta
+			hv = hv.rotated(Vector3.UP, clampf(ang, -mx, mx))
+		velocity.y -= GRAVITY * delta
+		var flap := penguin and input.held("jump") and velocity.y < 0.0
+		gliding = (stats.get("glide", false) and input.held("jump") and velocity.y < 0.0) or flap
+		if gliding:
+			# Penguins can't fly. They flap-glide: a slow fall with a little forward push.
+			velocity.y = maxf(velocity.y, -3.2 if flap else -1.6)
+			if flap and hs < 26.0:
+				hv += Basis(Vector3.UP, yaw) * Vector3.FORWARD * 3.0 * delta
+			_glide_snd -= delta
+			if _glide_snd <= 0.0:
+				_sfx("glide", 1.3 if flap else 1.0, -9.0)
+				_glide_snd = 0.45 if flap else 0.7
+		if input.just("jump") and air_jumps > 0:
+			air_jumps -= 1
+			velocity.y = stats.jump * 0.9
+	var cap: float = DOWNHILL_MAX.slide if belly else DOWNHILL_MAX.run
+	if hv.length() > cap:
+		hv = hv.normalized() * cap
+	velocity.x = hv.x
+	velocity.z = hv.z
 
 
 # Swimmers get a short body so even the Snowman fits through the underwater channels.
@@ -467,7 +577,7 @@ func _melee(w: Dictionary) -> void:
 		var dir := (Basis(Vector3.UP, a) * -xf.basis.z).normalized()
 		var q := PhysicsRayQueryParameters3D.create(xf.origin, xf.origin + dir * (float(w.range) + capsule.radius), 3, excludes)
 		var hit := get_world_3d().direct_space_state.intersect_ray(q)
-		if hit and hit.collider is Player and hit.collider.team != team:
+		if hit and hit.collider is Player and is_foe(hit.collider):
 			var victim: Player = hit.collider
 			victim.take_damage(w.damage, self)
 			# A carrier's melee also shoves, to clear a path home.
@@ -527,10 +637,10 @@ func _shoot(w: Dictionary) -> void:
 				var c = hit.collider
 				if c is Player:
 					if w.get("heal", false):
-						if c.team == team:
+						if not is_foe(c):
 							c.heal(w.damage)
 							hit_marker = 0.1
-					elif c.team != team:
+					elif is_foe(c):
 						c.take_damage(w.damage * Characters.falloff_mult(w, origin.distance_to(to)), self)
 			game_match.spawn_tracer(origin + xf.basis.x * 0.2 - xf.basis.y * 0.2, to, w.color)
 
@@ -728,7 +838,7 @@ func die(killer: Player) -> void:
 		input.touch_zoom_on = false
 	_sfx("splat")
 	hp = 0.0
-	respawn_timer = RESPAWN_TIME
+	respawn_timer = world.respawn_time()
 	game_match.on_player_died(self, killer)
 	visible = false
 	collision_layer = 0
@@ -744,7 +854,7 @@ func _respawn() -> void:
 	collision_mask = 3
 	weapon_index = 0
 	refill_ammo()
-	protection = SPAWN_PROTECTION
+	protection = world.spawn_protection()
 	belly = false
 	swimming = false
 	_set_swim_body(false)

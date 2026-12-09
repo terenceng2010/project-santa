@@ -4,7 +4,11 @@ const PICKUP_RADIUS := 1.8
 const CAPTURE_RADIUS := 5.0
 const SLEIGH_FORM_RADIUS := 3.5
 
-var world: World
+var world: Arena
+# Set on race maps (Penguin Run); null for Present Heist.
+var race: RaceMode
+var tv_cam: Camera3D
+var extra_cam: Camera3D
 var players: Array[Player] = []
 var huds: Array[Hud] = []
 var presents: Array[Present] = []
@@ -38,9 +42,13 @@ func _ready() -> void:
 	arena = Node3D.new()
 	arena.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(arena)
-	world = World.new()
+	world = RaceTrack.new() if Game.is_race() else World.new()
 	arena.add_child(world)
 	world.build()
+	if world is RaceTrack:
+		race = RaceMode.new()
+		add_child(race)
+		race.setup(self, world)
 
 	var configs: Array = Game.player_configs
 	if configs.is_empty():
@@ -55,7 +63,11 @@ func _ready() -> void:
 		Sfx.listener_source = _listener_positions
 	for p in players:
 		by_slot[p.slot] = p
-	_spawn_presents()
+		if race:
+			race.add_racer(p)
+			p.frozen = true
+	if not race:
+		_spawn_presents()
 	_spawn_bells()
 	_build_pause_menu()
 	_warm_up_effects()
@@ -63,6 +75,56 @@ func _ready() -> void:
 	if _has_mouse_player():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
+
+
+func _process(_delta: float) -> void:
+	if race:
+		_follow_leader()
+
+
+# Race: the TV overview (and the spare split-screen cell) chase whoever is in front.
+func _follow_leader() -> void:
+	var track := world as RaceTrack
+	var lead: Player = null
+	for slot in race.standings():
+		var p: Player = by_slot.get(slot)
+		if p and not p.dead and race.racers[slot].finish < 0.0:
+			lead = p
+			break
+	if lead == null and not players.is_empty():
+		lead = by_slot.get(race.standings()[0]) if not race.racers.is_empty() else players[0]
+	if lead == null:
+		return
+	var i := maxi(0, track.sample_near(lead.global_position))
+	var f := track.fwd[i]
+	var want := lead.global_position - Vector3(f.x, 0, f.z).normalized() * 13.0 + Vector3.UP * 7.0
+	for cam: Camera3D in [tv_cam, extra_cam]:
+		if cam == null:
+			continue
+		var k := 1.0 - exp(-get_process_delta_time() * 3.0)
+		var p := cam.global_position.lerp(want, k) if cam.global_position.distance_to(want) < 60.0 else want
+		cam.look_at_from_position(p, lead.global_position + Vector3.UP * 1.5, Vector3.UP)
+
+
+func race_tv_lines() -> Array[String]:
+	var lines: Array[String] = []
+	if match_over:
+		lines.append(result_text)
+		return lines
+	if race.clock < 0.0:
+		lines.append("PENGUIN RUN starts in %d" % ceili(-race.clock))
+	else:
+		lines.append("PENGUIN RUN   %s" % RaceMode.time_text(race.clock))
+	var k := 1
+	for slot in race.standings().slice(0, 5):
+		var r: Dictionary = race.racers[slot]
+		lines.append("%d. %s  %s  fish %d" % [k, r.name, RaceMode.time_text(r.finish) if r.finish >= 0.0 else "%d%%" % int((world as RaceTrack).progress_fraction(r.progress) * 100.0), r.fish])
+		k += 1
+	lines.append_array(tv_messages)
+	var url := Net.join_url()
+	if url != "":
+		lines.append("Phones: %s" % url)
+	return lines
 
 
 func _exit_tree() -> void:
@@ -132,6 +194,7 @@ func _build_viewports(configs: Array) -> void:
 		sv.add_child(cam)
 		cam.current = true
 		cam.look_at_from_position(Vector3(0, 62, 46), Vector3(0, 0, 4), Vector3.UP)
+		extra_cam = cam
 
 
 # The TV can show everyone's split views or one overview camera; the host toggles with Tab or Back.
@@ -149,7 +212,9 @@ func _build_tv_view() -> void:
 	cam.cull_mask = 0xFFFFF & ~Player.ALL_VIEW_BITS
 	sv.add_child(cam)
 	cam.current = true
-	cam.look_at_from_position(Vector3(0, 70, 58), Vector3(0, 0, 3), Vector3.UP)
+	var ov: Array = world.overview_view()
+	cam.look_at_from_position(ov[0], ov[1], Vector3.UP)
+	tv_cam = cam
 	tv_label = Label.new()
 	tv_label.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	tv_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -179,6 +244,9 @@ func toggle_tv_mode() -> void:
 
 func _update_tv_label() -> void:
 	if tv_label == null or not tv_view.visible:
+		return
+	if race:
+		tv_label.text = "\n".join(race_tv_lines())
 		return
 	var s := scores()
 	var t := maxi(0, int(ceil(time_left)))
@@ -273,6 +341,9 @@ func build_snapshot() -> Array:
 	for pj in projectiles:
 		projs.append([pj.net_id, pj.global_position, pj.velocity, pj.weapon.color, float(pj.weapon.get("size", 0.15)), pj.weapon.get("shape", "")])
 	var snap := [time_left, match_over, result_text, ps, prs, projs, _net_events, bells.map(func(b): return b.active)]
+	# Index 8 is kept free for the online-play branch (host clock); race data rides at 9.
+	snap.append(null)
+	snap.append(race.net_state() if race else null)
 	_net_events = []
 	return snap
 
@@ -307,6 +378,8 @@ func apply_snapshot(snap: Array) -> void:
 			if pr.state == Present.State.HOME:
 				pr.rotation = Vector3.ZERO
 	_apply_projectiles(snap[5])
+	if race and snap.size() > 9 and snap[9] is Array:
+		race.net_apply(snap[9])
 	var bell_states: Array = snap[7]
 	for i in mini(bell_states.size(), bells.size()):
 		var b := bells[i]
@@ -363,7 +436,7 @@ func _viewport_cell(grid: GridContainer) -> SubViewportContainer:
 
 
 func _spawn_bells() -> void:
-	for pos in World.BELL_SPOTS:
+	for pos in world.bell_spots():
 		var b := AmmoBell.new()
 		arena.add_child(b)
 		b.global_position = pos
@@ -445,8 +518,11 @@ func _physics_process(delta: float) -> void:
 		if end_timer <= 0.0:
 			Game.back_to_menu()
 		return
-	time_left -= delta
 	_update_bells(delta)
+	if race:
+		race.tick(delta)
+		return
+	time_left -= delta
 	_update_presents(delta)
 	var s := scores()
 	if time_left <= 0.0 or s[0] == presents.size() or s[1] == presents.size():
@@ -527,7 +603,7 @@ func _drop(pr: Present) -> void:
 	var hit := world.get_world_3d().direct_space_state.intersect_ray(q)
 	if hit:
 		pos = hit.position
-	pos.y = maxf(pos.y, World.WATER_Y)
+	pos.y = maxf(pos.y, world.water_y(pos))
 	pr.state = Present.State.DROPPED
 	pr.carrier = null
 	pr.drop_timer = Present.DROP_RETURN_TIME
@@ -554,8 +630,12 @@ func announce(text: String) -> void:
 		h.push_message(text)
 
 
+func free_for_all() -> bool:
+	return race != null
+
+
 func find_sleigh_partner(p: Player) -> Player:
-	if p.dead or p.sleigh_partner or not (p.char_id == "santa" or p.char_id == "reindeer"):
+	if race or p.dead or p.sleigh_partner or not (p.char_id == "santa" or p.char_id == "reindeer"):
 		return null
 	var want := "reindeer" if p.char_id == "santa" else "santa"
 	for o in players:
@@ -597,7 +677,7 @@ func spawn_projectile(shooter: Player, pos: Vector3, vel: Vector3, w: Dictionary
 
 func splash(pos: Vector3, radius: float, damage: float, attacker: Player) -> void:
 	for p in players:
-		if p.dead or p.is_passenger or p.team == attacker.team:
+		if p.dead or p.is_passenger or not attacker.is_foe(p):
 			continue
 		var d := p.center().distance_to(pos)
 		if d < radius + p.stats.radius:

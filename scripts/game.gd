@@ -11,13 +11,34 @@ const DEVICE_NAMES: Array[String] = [
 	"Gamepad 2",
 ]
 
+# Maps the host can pick in character select. mode "heist" is the team game, "race" is free-for-all.
+const MAPS := {
+	"lake": {"name": "Frozen Lake", "mode": "heist", "blurb": "Grab the presents under the tree. Bring them home. Most presents in 5 minutes wins."},
+	"penguin_run": {"name": "Penguin Run", "mode": "race", "blurb": "Downhill race to the village. First to the finish wins, and the most fish wins too. Anything goes."},
+}
+const MAP_ORDER: Array[String] = ["lake", "penguin_run"]
+
 # Each entry: {slot:int, team:int, character:String, joy:int}
 var player_configs: Array = []
 # Character-select choices kept between matches: slot -> {joined, team, character}.
 var lobby_state := {}
 var menu_scene := "res://scenes/lobby.tscn"
+var map_id := "lake"
 var mouse_delta := Vector2.ZERO
 var wheel_steps := 0
+
+
+func map_info() -> Dictionary:
+	return MAPS.get(map_id, MAPS.lake)
+
+
+func is_race() -> bool:
+	return map_info().mode == "race"
+
+
+func cycle_map(dir := 1) -> void:
+	var i := MAP_ORDER.find(map_id)
+	map_id = MAP_ORDER[posmod(i + dir, MAP_ORDER.size())]
 
 
 func start_match(configs: Array) -> void:

@@ -1,0 +1,905 @@
+class_name RaceTrack
+extends Arena
+
+# Penguin Run: a one-way downhill race built in code. A centre line is laid down section by
+# section (length, turn, grade), then a cross-section is swept along it for the road, walls,
+# river beds, the water tunnel and the flume. Everything else (water, ice, checkpoints, fish)
+# is looked up from the nearest centre-line sample.
+
+const STEP := 2.0
+const START := Vector3(0, 260, 0)
+const CELL := 8.0
+const LAT_SEGS := 20
+const WALL_H := 1.5
+const RIVER_DEPTH := 2.6
+const WATER_BELOW := 0.5
+const TUNNEL_FLOOR := 4.6
+const TUNNEL_CEIL := 1.1
+const LANE_W := 3.6
+const BOOST_SPEED := 25.0
+const EASE := 10.0
+
+# turn: degrees over the section, + is right. grade: metres dropped per metre. bank: degrees, into the turn.
+const SECTIONS := [
+	{"name": "Summit start", "len": 40, "turn": 0, "grade": 0.02, "kind": "snow", "w": 18},
+	{"name": "The Chute", "len": 90, "turn": 0, "grade": 0.2, "kind": "snow", "w": 14},
+	{"name": "Hairpin 1", "len": 74, "turn": -165, "grade": 0.08, "kind": "ice", "w": 13, "bank": 14},
+	{"name": "Pine straight", "len": 54, "turn": 6, "grade": 0.13, "kind": "snow", "w": 13},
+	{"name": "Hairpin 2", "len": 74, "turn": 170, "grade": 0.08, "kind": "ice", "w": 13, "bank": 14},
+	{"name": "Lamp straight", "len": 44, "turn": 0, "grade": 0.13, "kind": "ice", "w": 13},
+	{"name": "Hairpin 3", "len": 66, "turn": -150, "grade": 0.08, "kind": "ice", "w": 13, "bank": 14},
+	{"name": "Mogul field", "len": 96, "turn": 25, "grade": 0.11, "kind": "bumps", "w": 17},
+	{"name": "Big kicker", "len": 54, "turn": 0, "grade": 0.14, "kind": "kicker", "w": 15},
+	{"name": "The gorge", "len": 22, "turn": 0, "grade": 0.42, "kind": "gap", "w": 15},
+	{"name": "Landing", "len": 44, "turn": 0, "grade": 0.2, "kind": "snow", "w": 19},
+	{"name": "Glacier river", "len": 140, "turn": -55, "grade": 0.06, "kind": "river", "w": 13},
+	{"name": "Water tunnel", "len": 72, "turn": 35, "grade": 0.06, "kind": "tunnel", "w": 9},
+	{"name": "River mouth", "len": 32, "turn": 0, "grade": 0.05, "kind": "river", "w": 13},
+	{"name": "Bobsled flume", "len": 74, "turn": 85, "grade": 0.13, "kind": "flume", "w": 11, "bank": 8},
+	{"name": "Flume twist", "len": 74, "turn": -85, "grade": 0.13, "kind": "flume", "w": 11, "bank": 8},
+	{"name": "Frozen falls", "len": 96, "turn": 0, "grade": 0.1, "kind": "lane", "w": 17},
+	{"name": "Hairpin 4", "len": 66, "turn": 165, "grade": 0.08, "kind": "ice", "w": 13, "bank": 14},
+	{"name": "Hairpin 5", "len": 66, "turn": -165, "grade": 0.08, "kind": "ice", "w": 13, "bank": 14},
+	{"name": "Ski jump", "len": 54, "turn": 0, "grade": 0.16, "kind": "kicker", "w": 15},
+	{"name": "The drop", "len": 24, "turn": 0, "grade": 0.5, "kind": "gap", "w": 15},
+	{"name": "Village run", "len": 80, "turn": 0, "grade": 0.04, "kind": "snow", "w": 22},
+	{"name": "Run-out", "len": 40, "turn": 0, "grade": 0.0, "kind": "snow", "w": 26},
+]
+const FINISH_SECTION := 21
+const FINISH_AT := 30.0
+
+# Per-sample data, index = sample number along the track.
+var pos := PackedVector3Array()
+var fwd := PackedVector3Array()
+var right := PackedVector3Array()
+var heading := PackedFloat32Array()
+var bank := PackedFloat32Array()
+var width := PackedFloat32Array()
+var sec := PackedInt32Array()
+var sec_s := PackedFloat32Array()
+var dist := PackedFloat32Array()
+var sec_start: Array[int] = []
+var checkpoints: Array[int] = []
+var finish_sample := 0
+var start_gate_sample := 0
+var _grid := {}
+var _mats := {}
+var _tools := {}
+var _collision := PackedVector3Array()
+
+
+func build() -> void:
+	_lay_centre_line()
+	_index()
+	_environment()
+	_sweep()
+	_water()
+	_portals()
+	_boost_arrows()
+	_gates()
+	_scenery()
+
+
+# --- Centre line ----------------------------------------------------------------------------
+
+func _lay_centre_line() -> void:
+	var p := START
+	var h := 0.0
+	var d := 0.0
+	var prev_grade: float = SECTIONS[0].grade
+	for si in SECTIONS.size():
+		var s: Dictionary = SECTIONS[si]
+		sec_start.append(pos.size())
+		var n := int(round(float(s.len) / STEP))
+		var turn := deg_to_rad(float(s.turn))
+		var bank_max := deg_to_rad(float(s.get("bank", 0.0))) * signf(turn)
+		var grade: float = s.grade
+		for k in n:
+			var t := (k + 0.5) / float(n)
+			var local_s := k * STEP
+			# Turn rate follows 6t(1-t) so curvature eases in and out and the total is exactly `turn`.
+			var dh := turn * 6.0 * t * (1.0 - t) / float(n)
+			# Grade blends from the previous section over the first metres (gaps keep their real drop).
+			var g := grade
+			if s.kind != "gap" and local_s < EASE * 1.5:
+				g = lerpf(prev_grade, grade, smoothstep(0.0, EASE * 1.5, local_s))
+			var f := Vector3(-sin(h), 0.0, -cos(h))
+			pos.append(p)
+			heading.append(h)
+			var tangent := (f + Vector3.DOWN * g).normalized()
+			fwd.append(tangent)
+			right.append(Vector3(cos(h), 0.0, -sin(h)))
+			bank.append(bank_max * sin(PI * t))
+			width.append(float(s.w))
+			sec.append(si)
+			sec_s.append(local_s)
+			dist.append(d)
+			p += f * STEP + Vector3.DOWN * g * STEP
+			h -= dh
+			d += STEP
+		prev_grade = grade
+		if s.kind != "gap" and s.kind != "tunnel":
+			checkpoints.append(sec_start[si])
+	finish_sample = sec_start[FINISH_SECTION] + int(FINISH_AT / STEP)
+	start_gate_sample = sec_start[0] + int(34.0 / STEP)
+
+
+func _index() -> void:
+	for i in pos.size():
+		var c := Vector2i(floori(pos[i].x / CELL), floori(pos[i].z / CELL))
+		if not _grid.has(c):
+			_grid[c] = []
+		_grid[c].append(i)
+
+
+func sample_count() -> int:
+	return pos.size()
+
+
+# Nearest centre-line sample. Height counts double, so stacked legs of a hairpin don't mix up.
+func sample_near(p: Vector3) -> int:
+	var c := Vector2i(floori(p.x / CELL), floori(p.z / CELL))
+	var best := -1
+	var best_d := INF
+	var r := 2
+	for dx in range(-r, r + 1):
+		for dz in range(-r, r + 1):
+			var list: Array = _grid.get(c + Vector2i(dx, dz), [])
+			for i in list:
+				var o: Vector3 = p - pos[i]
+				var dd := o.x * o.x + o.z * o.z + o.y * o.y * 4.0
+				if dd < best_d:
+					best_d = dd
+					best = i
+	return best
+
+
+func kind_at(i: int) -> String:
+	return SECTIONS[sec[i]].kind
+
+
+func section_name(i: int) -> String:
+	return SECTIONS[sec[maxi(i, 0)]].name
+
+
+func section_len(i: int) -> float:
+	return float(SECTIONS[sec[i]].len)
+
+
+func lateral(i: int, p: Vector3) -> float:
+	return (p - pos[i]).dot(right[i])
+
+
+func progress_fraction(i: int) -> float:
+	return clampf(float(i) / float(finish_sample), 0.0, 1.0)
+
+
+# 0 in the middle of a section, rising to 1 at a boundary with a section of another kind.
+func _edge_env(i: int, kinds: Array) -> float:
+	var si := sec[i]
+	var s := sec_s[i]
+	var l := section_len(i)
+	var e := 1.0
+	if si > 0 and not kinds.has(SECTIONS[si - 1].kind):
+		e = minf(e, smoothstep(0.0, EASE, s))
+	if si < SECTIONS.size() - 1 and not kinds.has(SECTIONS[si + 1].kind):
+		e = minf(e, smoothstep(0.0, EASE, l - STEP - s))
+	return e
+
+
+const WET := ["river", "tunnel"]
+
+
+# Floor height at sample i, lat metres right of centre, relative to the centre line (before banking).
+func floor_off(i: int, lat: float) -> float:
+	var k := kind_at(i)
+	var hw := width[i] * 0.5
+	var s := sec_s[i]
+	match k:
+		"bumps":
+			var env := _edge_env(i, ["bumps"])
+			return 0.6 * env * sin(dist[i] * 0.55 + lat * 0.35) * cos(lat * 0.75)
+		"kicker":
+			var l := section_len(i)
+			var t := clampf((s - (l - 16.0)) / 14.0, 0.0, 1.0)
+			return t * t * 3.2
+		"river":
+			# Into a tunnel the bed keeps dropping, so the tunnel floor starts deep.
+			return -RIVER_DEPTH * _edge_env(i, WET)
+		"tunnel":
+			var env := smoothstep(0.0, 8.0, s) * smoothstep(0.0, 8.0, section_len(i) - STEP - s)
+			return -lerpf(RIVER_DEPTH, TUNNEL_FLOOR, env)
+		"flume":
+			var env := _edge_env(i, ["flume"])
+			return 3.4 * pow(clampf(absf(lat) / hw, 0.0, 1.0), 2.2) * env
+		"lane":
+			var env := _edge_env(i, ["lane"])
+			var inner := -hw + LANE_W
+			var dip := smoothstep(inner + 0.9, inner - 0.3, lat)
+			return -2.2 * dip * env
+	return 0.0
+
+
+func water_level(i: int) -> float:
+	var k := kind_at(i)
+	if k == "river" or k == "tunnel" or k == "lane":
+		return pos[i].y - WATER_BELOW
+	return -INF
+
+
+func _wet_at(i: int, lat: float) -> bool:
+	var k := kind_at(i)
+	if k == "river" or k == "tunnel":
+		return absf(lat) < width[i] * 0.5 + 0.5 and _edge_env(i, WET) > 0.25
+	if k == "lane":
+		return lat < -width[i] * 0.5 + LANE_W - 0.3 and _edge_env(i, ["lane"]) > 0.3
+	return false
+
+
+func ceiling(i: int) -> float:
+	if kind_at(i) != "tunnel":
+		return INF
+	var s := sec_s[i]
+	var l := section_len(i) - STEP
+	# The roof dips in over the first metres so the current steers swimmers under it, and lifts at the far end.
+	var dip := smoothstep(0.0, 8.0, s) * smoothstep(0.0, 8.0, l - s)
+	return lerpf(3.0, -TUNNEL_CEIL, dip)
+
+
+# Banked frame: right and up vectors tilted around the forward direction.
+func _rb(i: int) -> Vector3:
+	return (right[i] * cos(bank[i]) + Vector3.DOWN * sin(bank[i])).normalized()
+
+
+func _ub(i: int) -> Vector3:
+	return _rb(i).cross(fwd[i]).normalized()
+
+
+func surface_point(i: int, lat: float) -> Vector3:
+	return pos[i] + _rb(i) * lat + _ub(i) * floor_off(i, lat)
+
+
+# --- Arena interface ------------------------------------------------------------------------
+
+func has_bases() -> bool:
+	return false
+
+
+func base_center(_team: int) -> Vector3:
+	return Vector3(0, -10000, 0)
+
+
+func downhill() -> bool:
+	return true
+
+
+func respawn_time() -> float:
+	return 2.0
+
+
+func spawn_protection() -> float:
+	return 3.0
+
+
+func is_in_water(p: Vector3) -> bool:
+	var i := sample_near(p)
+	if i < 0:
+		return false
+	var lat := lateral(i, p)
+	return _wet_at(i, lat) and p.y < water_level(i) and p.y > pos[i].y - TUNNEL_FLOOR - 3.0
+
+
+func water_y(p: Vector3) -> float:
+	var i := sample_near(p)
+	return water_level(i) if i >= 0 and water_level(i) > -INF else p.y
+
+
+func water_current(p: Vector3) -> Vector3:
+	var i := sample_near(p)
+	if i < 0:
+		return Vector3.ZERO
+	var speed := 0.0
+	match kind_at(i):
+		"river": speed = 5.0
+		"tunnel": speed = 7.0
+		"lane": speed = 4.0
+	var f := Vector3(fwd[i].x, 0.0, fwd[i].z).normalized() * speed
+	# The tunnel sucks swimmers down under the roof at the mouth and lifts them out at the far end.
+	if kind_at(i) == "tunnel":
+		var s := sec_s[i]
+		if s < 12.0:
+			f += Vector3.DOWN * 3.5
+		elif s > section_len(i) - 12.0:
+			f += Vector3.UP * 3.0
+	elif kind_at(i) == "river" and i + 6 < pos.size() and kind_at(i + 6) == "tunnel":
+		f += Vector3.DOWN * 2.5
+	return f
+
+
+func is_on_ice(p: Vector3) -> bool:
+	var i := sample_near(p)
+	if i < 0:
+		return false
+	var k := kind_at(i)
+	return k == "ice" or k == "flume" or (k == "lane" and not _wet_at(i, lateral(i, p)))
+
+
+# Grip and specials under a player: drag while sliding / while running, boost pads, kicker lips.
+func surface(p: Vector3) -> Dictionary:
+	var i := sample_near(p)
+	var out := {"ice": false, "slide_drag": 0.12, "run_drag": 0.2, "boost": false, "lip": false, "dir": Vector3.FORWARD, "i": i}
+	if i < 0:
+		return out
+	var k := kind_at(i)
+	out.dir = Vector3(fwd[i].x, 0.0, fwd[i].z).normalized()
+	match k:
+		"ice", "flume":
+			out.ice = true
+			out.slide_drag = 0.03
+			out.run_drag = 0.06
+		"lane":
+			out.ice = true
+			out.slide_drag = 0.035
+			out.run_drag = 0.07
+		"bumps":
+			out.slide_drag = 0.16
+			out.run_drag = 0.25
+		"kicker":
+			var s := sec_s[i]
+			var l := section_len(i)
+			out.boost = s > 8.0 and s < l - 16.0
+			out.lip = s >= l - 4.0
+			out.slide_drag = 0.05
+	return out
+
+
+func out_of_bounds(p: Vector3) -> bool:
+	var i := sample_near(p)
+	if i < 0:
+		return true
+	return p.y < pos[i].y - 22.0
+
+
+func spawn_for(p: Player) -> Array:
+	var cp: int = p.checkpoint_sample
+	if cp <= 0:
+		# Start grid: four abreast behind the gate, in slot order.
+		var slots: Array = Game.player_configs.map(func(c): return int(c.slot))
+		slots.sort()
+		var idx := maxi(0, slots.find(p.slot))
+		var row := idx / 4
+		var col := idx % 4
+		var i := maxi(0, start_gate_sample - 2 - row * 2)
+		var at := surface_point(i, (col - 1.5) * 3.6) + Vector3.UP * 0.3
+		return [at, heading[i]]
+	var lat := randf_range(-2.5, 2.5)
+	return [surface_point(cp + 1, lat) + Vector3.UP * 0.8, heading[cp + 1]]
+
+
+func bell_spots() -> Array:
+	var out := []
+	for si in [3, 7, 10, 16, 21]:
+		var i: int = sec_start[si] + 8
+		out.append(surface_point(i, width[i] * 0.5 - 2.0))
+	return out
+
+
+func overview_view() -> Array:
+	var i := start_gate_sample
+	return [pos[i] - fwd[i] * 20.0 + Vector3.UP * 10.0, pos[i] + fwd[i] * 10.0]
+
+
+# Fish to collect: [position, golden]. Laid along the racing line, with golden ones on risky lines.
+func fish_spots() -> Array:
+	var out := []
+	for si in SECTIONS.size():
+		var s: Dictionary = SECTIONS[si]
+		var a := sec_start[si]
+		var b := sec_start[si + 1] if si + 1 < SECTIONS.size() else pos.size()
+		var hw := float(s.w) * 0.5
+		match s.kind:
+			"snow", "ice", "bumps":
+				if si == 0 or si >= FINISH_SECTION:
+					continue
+				var i := a + 4
+				while i < b - 2:
+					var lat := sin(dist[i] * 0.045) * hw * 0.55
+					out.append([surface_point(i, lat) + Vector3.UP * 0.9, false])
+					i += 6
+			"kicker":
+				# An arc through the air off the lip, golden at the top.
+				var lip := b - 1
+				var v0 := Vector3(fwd[lip].x, 0, fwd[lip].z).normalized() * BOOST_SPEED + Vector3.UP * BOOST_SPEED * 0.3
+				var p0 := surface_point(lip, 0.0) + Vector3.UP * 1.0
+				for k in 7:
+					var t := 0.18 + k * 0.16
+					var pp := p0 + v0 * t + Vector3.DOWN * 10.0 * t * t
+					out.append([pp, k == 2 or k == 3])
+				var j := a + 5
+				while j < b - 16:
+					out.append([surface_point(j, 0.0) + Vector3.UP * 0.9, false])
+					j += 5
+			"river", "tunnel":
+				var i := a + 3
+				while i < b - 2:
+					var lat := sin(dist[i] * 0.06) * hw * 0.5
+					var y := water_level(i) - 0.7
+					if s.kind == "tunnel":
+						y = pos[i].y - TUNNEL_CEIL - 1.4
+					out.append([pos[i] + right[i] * lat + Vector3.UP * (y - pos[i].y), s.kind == "tunnel"])
+					i += 6 if s.kind == "river" else 5
+			"flume":
+				var i := a + 6
+				var side := 1.0
+				while i < b - 4:
+					out.append([surface_point(i, side * hw * 0.82) + _ub(i) * 0.8, true])
+					out.append([surface_point(i + 2, 0.0) + Vector3.UP * 0.8, false])
+					side = -side
+					i += 9
+			"lane":
+				var i := a + 6
+				while i < b - 4:
+					var lane_lat := -hw + LANE_W * 0.5
+					out.append([pos[i] + right[i] * lane_lat + Vector3.UP * (water_level(i) - 0.7 - pos[i].y), true])
+					out.append([surface_point(i, hw * 0.3) + Vector3.UP * 0.9, false])
+					i += 7
+	return out
+
+
+# --- Geometry -------------------------------------------------------------------------------
+
+func _m(key: String) -> StandardMaterial3D:
+	if _mats.has(key):
+		return _mats[key]
+	var m := StandardMaterial3D.new()
+	match key:
+		"snow":
+			m.albedo_color = Color(0.93, 0.95, 1.0)
+			m.roughness = 0.9
+		"ice":
+			m.albedo_color = Color(0.45, 0.75, 0.95)
+			m.roughness = 0.05
+			m.metallic = 0.35
+		"bed":
+			m.albedo_color = Color(0.32, 0.4, 0.48)
+			m.roughness = 0.8
+		"wall":
+			m.albedo_color = Color(0.86, 0.9, 0.98)
+			m.roughness = 0.9
+		"rock":
+			m.albedo_color = Color(0.36, 0.36, 0.42)
+			m.roughness = 0.95
+		"skirt":
+			m.albedo_color = Color(0.8, 0.84, 0.95)
+			m.roughness = 1.0
+		"water":
+			m.albedo_color = Color(0.08, 0.35, 0.55, 0.7)
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			m.roughness = 0.05
+			m.metallic = 0.3
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		"boost":
+			m.albedo_color = Color(1.0, 0.35, 0.02)
+			m.emission_enabled = true
+			m.emission = Color(1.0, 0.3, 0.0)
+			m.emission_energy_multiplier = 0.5
+	_mats[key] = m
+	return m
+
+
+func _st(key: String) -> SurfaceTool:
+	if not _tools.has(key):
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		_tools[key] = st
+	return _tools[key]
+
+
+# Quad a-b-c-d (a,b on this row, d,c on the next). collide adds it to the trimesh.
+func _quad(key: String, a: Vector3, b: Vector3, c: Vector3, d: Vector3, collide := true) -> void:
+	var st := _st(key)
+	for v in [a, b, c, a, c, d]:
+		st.add_vertex(v)
+	if collide:
+		_collision.append_array(PackedVector3Array([a, b, c, a, c, d]))
+
+
+func _floor_key(i: int, lat: float) -> String:
+	var k := kind_at(i)
+	match k:
+		"ice", "flume": return "ice"
+		"river", "tunnel": return "bed"
+		"lane": return "bed" if _wet_at(i, lat) else "ice"
+	return "snow"
+
+
+func _wall_top(i: int, side: float) -> float:
+	var hw := width[i] * 0.5
+	var top := maxf(floor_off(i, side * hw), 0.0) + WALL_H
+	# The outside of a bend gets a taller wall to lean on.
+	var turn := float(SECTIONS[sec[i]].turn)
+	if turn != 0.0 and signf(turn) == -side and kind_at(i) != "flume":
+		top += 1.2 * absf(sin(PI * sec_s[i] / section_len(i)))
+	if kind_at(i) == "tunnel":
+		top = ceiling(i) + 0.05
+	return top
+
+
+func _sweep() -> void:
+	var n := pos.size()
+	for i in n - 1:
+		var j := i + 1
+		if kind_at(i) == "gap" or kind_at(j) == "gap":
+			continue
+		var hw_i := width[i] * 0.5
+		var hw_j := width[j] * 0.5
+		# Road surface.
+		for k in LAT_SEGS:
+			var u0 := lerpf(-1.0, 1.0, float(k) / LAT_SEGS)
+			var u1 := lerpf(-1.0, 1.0, float(k + 1) / LAT_SEGS)
+			var a := surface_point(i, u0 * hw_i)
+			var b := surface_point(i, u1 * hw_i)
+			var c := surface_point(j, u1 * hw_j)
+			var d := surface_point(j, u0 * hw_j)
+			_quad(_floor_key(i, (u0 + u1) * 0.5 * hw_i), a, d, c, b)
+		# Walls, wall tops and a steep snowy skirt falling away below the road.
+		for side: float in [-1.0, 1.0]:
+			var ei := surface_point(i, side * hw_i)
+			var ej := surface_point(j, side * hw_j)
+			var ti := pos[i] + _rb(i) * side * hw_i + _ub(i) * _wall_top(i, side)
+			var tj := pos[j] + _rb(j) * side * hw_j + _ub(j) * _wall_top(j, side)
+			var oi := ti + right[i] * side * 1.2
+			var oj := tj + right[j] * side * 1.2
+			var key := "rock" if kind_at(i) == "tunnel" else "wall"
+			if side < 0.0:
+				_quad(key, ei, ti, tj, ej)
+				_quad(key, ti, oi, oj, tj)
+			else:
+				_quad(key, ei, ej, tj, ti)
+				_quad(key, ti, tj, oj, oi)
+			var bi := oi + right[i] * side * 7.0 + Vector3.DOWN * 26.0
+			var bj := oj + right[j] * side * 7.0 + Vector3.DOWN * 26.0
+			if side < 0.0:
+				_quad("skirt", oi, bi, bj, oj, false)
+			else:
+				_quad("skirt", oi, oj, bj, bi, false)
+		# Tunnel roof, with collision so swimmers stay under the mountain.
+		if kind_at(i) == "tunnel":
+			var ci := ceiling(i)
+			var cj := ceiling(j) if kind_at(j) == "tunnel" else 3.0
+			var a := pos[i] + right[i] * -hw_i + Vector3.UP * ci
+			var b := pos[i] + right[i] * hw_i + Vector3.UP * ci
+			var c := pos[j] + right[j] * hw_j + Vector3.UP * cj
+			var d := pos[j] + right[j] * -hw_j + Vector3.UP * cj
+			_quad("rock", a, b, c, d)
+	# Snow banks across both ends of the track.
+	for end in [0, pos.size() - 1]:
+		var hw := width[end] * 0.5 + 1.5
+		var body := StaticBody3D.new()
+		body.position = pos[end] + Vector3.UP * 1.5 + fwd[end] * (-1.0 if end == 0 else 1.0)
+		body.rotation.y = heading[end]
+		var sh := BoxShape3D.new()
+		sh.size = Vector3(hw * 2.0, 6.0, 2.0)
+		var cs := CollisionShape3D.new()
+		cs.shape = sh
+		body.add_child(cs)
+		ModelBuilder.part(body, ModelBuilder.box(sh.size), Vector3.ZERO, Color(0.9, 0.93, 1.0))
+		add_child(body)
+	# Under the kicker lips: a cliff face so the gorge reads as a drop.
+	for si in SECTIONS.size():
+		if SECTIONS[si].kind == "gap":
+			var i: int = sec_start[si] - 1
+			var hw := width[i] * 0.5
+			var a := surface_point(i, -hw)
+			var b := surface_point(i, hw)
+			_quad("rock", a, b, b + Vector3.DOWN * 30.0, a + Vector3.DOWN * 30.0, false)
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var shape := ConcavePolygonShape3D.new()
+	shape.backface_collision = true
+	shape.set_faces(_collision)
+	cs.shape = shape
+	body.add_child(cs)
+	add_child(body)
+	for key in _tools:
+		var st: SurfaceTool = _tools[key]
+		st.generate_normals()
+		var mi := MeshInstance3D.new()
+		mi.mesh = st.commit()
+		mi.material_override = _m(key)
+		if key == "skirt":
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+	_tools.clear()
+
+
+func _water() -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in pos.size() - 1:
+		var j := i + 1
+		var k := kind_at(i)
+		if k != "river" and k != "lane":
+			continue
+		if kind_at(j) == "tunnel" and k == "river":
+			continue
+		var hw_i := width[i] * 0.5
+		var hw_j := width[j] * 0.5
+		var l0i := -hw_i
+		var l1i := hw_i
+		var l0j := -hw_j
+		var l1j := hw_j
+		if k == "lane":
+			l1i = -hw_i + LANE_W - 0.2
+			l1j = -hw_j + LANE_W - 0.2
+		var wi := water_level(i)
+		var wj := water_level(j) if water_level(j) > -INF else wi
+		var a := Vector3(pos[i].x, wi, pos[i].z) + right[i] * l0i
+		var b := Vector3(pos[i].x, wi, pos[i].z) + right[i] * l1i
+		var c := Vector3(pos[j].x, wj, pos[j].z) + right[j] * l1j
+		var d := Vector3(pos[j].x, wj, pos[j].z) + right[j] * l0j
+		for v in [a, d, c, a, c, b]:
+			st.add_vertex(v)
+	st.generate_normals()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = _m("water")
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+
+
+# Rock faces where the river dives into the mountain and where it comes out.
+func _portals() -> void:
+	for si in SECTIONS.size():
+		if SECTIONS[si].kind != "tunnel":
+			continue
+		var a: int = sec_start[si]
+		var b: int = sec_start[si + 1] - 1
+		for i in [a + 4, b - 4]:
+			var hw := width[i] * 0.5 + 1.3
+			var c := pos[i] + Vector3.UP * (ceiling(i) + 7.5)
+			var body := StaticBody3D.new()
+			body.position = c
+			body.rotation.y = heading[i]
+			var sh := BoxShape3D.new()
+			sh.size = Vector3(hw * 2.0 + 6.0, 15.0, 2.0)
+			var cs := CollisionShape3D.new()
+			cs.shape = sh
+			body.add_child(cs)
+			ModelBuilder.part(body, ModelBuilder.box(sh.size), Vector3.ZERO, Color(0.36, 0.36, 0.42))
+			add_child(body)
+		# The mountain the tunnel runs through.
+		var mid: int = (a + b) / 2
+		var mountain := MeshInstance3D.new()
+		mountain.mesh = ModelBuilder.cyl(48.0, 50.0, 6.0)
+		mountain.position = pos[mid] + Vector3.UP * 22.0
+		mountain.material_override = _m("rock")
+		add_child(mountain)
+		var cap := MeshInstance3D.new()
+		cap.mesh = ModelBuilder.cyl(20.0, 10.0, 0.0)
+		cap.position = pos[mid] + Vector3.UP * 52.0
+		cap.material_override = _m("snow")
+		add_child(cap)
+
+
+func _boost_arrows() -> void:
+	var mesh := PrismMesh.new()
+	mesh.size = Vector3(2.4, 1.6, 0.14)
+	for si in SECTIONS.size():
+		if SECTIONS[si].kind != "kicker":
+			continue
+		var a: int = sec_start[si]
+		var l := float(SECTIONS[si].len)
+		var i := a + 5
+		while sec_s[i] < l - 16.0:
+			for lat in [-3.5, 0.0, 3.5]:
+				var mi := MeshInstance3D.new()
+				mi.mesh = mesh
+				mi.material_override = _m("boost")
+				add_child(mi)
+				var p := surface_point(i, lat) + _ub(i) * 0.05
+				mi.global_transform = Transform3D(Basis.looking_at(-_ub(i), fwd[i]), p)
+			i += 3
+
+
+func _gates() -> void:
+	_arch(start_gate_sample, "START", Color(0.2, 0.8, 0.3))
+	_arch(finish_sample, "FINISH", Color(0.95, 0.15, 0.15))
+
+
+func _arch(i: int, text: String, col: Color) -> void:
+	var hw := width[i] * 0.5 + 0.6
+	var root := Node3D.new()
+	root.position = surface_point(i, 0.0)
+	root.rotation.y = heading[i]
+	add_child(root)
+	for x in [-hw, hw]:
+		ModelBuilder.part(root, ModelBuilder.cyl(0.35, 7.0), Vector3(x, 3.5, 0), Color(0.95, 0.95, 1.0))
+		for k in 6:
+			ModelBuilder.part(root, ModelBuilder.cyl(0.37, 0.4), Vector3(x, 0.6 + k * 1.1, 0), col)
+	ModelBuilder.part(root, ModelBuilder.box(Vector3(hw * 2.0 + 1.0, 1.6, 0.4)), Vector3(0, 7.3, 0), col, Vector3.ZERO, Vector3.ONE, 0.6)
+	var label := Label3D.new()
+	label.text = text
+	label.font_size = 160
+	label.pixel_size = 0.01
+	label.outline_size = 24
+	label.position = Vector3(0, 7.3, 0.25)
+	root.add_child(label)
+	var back := label.duplicate()
+	back.position.z = -0.25
+	back.rotation.y = PI
+	root.add_child(back)
+	var l := OmniLight3D.new()
+	l.light_color = col.lightened(0.3)
+	l.light_energy = 2.0
+	l.omni_range = 16.0
+	l.position = Vector3(0, 6.0, 0)
+	root.add_child(l)
+
+
+# --- Look and feel --------------------------------------------------------------------------
+
+func _environment() -> void:
+	var env := Environment.new()
+	var sky := Sky.new()
+	var sm := ProceduralSkyMaterial.new()
+	# Alpine dusk: deep blue overhead, a pink and orange glow on the horizon.
+	sm.sky_top_color = Color(0.12, 0.22, 0.5)
+	sm.sky_horizon_color = Color(0.98, 0.62, 0.45)
+	sm.sky_curve = 0.12
+	sm.ground_bottom_color = Color(0.12, 0.13, 0.2)
+	sm.ground_horizon_color = Color(0.6, 0.5, 0.6)
+	sm.sun_angle_max = 20.0
+	sky.sky_material = sm
+	env.sky = sky
+	env.background_mode = Environment.BG_SKY
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.5, 0.55, 0.78)
+	env.ambient_light_energy = 0.65
+	env.fog_enabled = true
+	env.fog_light_color = Color(0.62, 0.6, 0.78)
+	env.fog_density = 0.0022
+	env.fog_sky_affect = 0.25
+	env.glow_enabled = true
+	env.glow_intensity = 0.7
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	var we := WorldEnvironment.new()
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.light_color = Color(1.0, 0.75, 0.55)
+	sun.light_energy = 0.9
+	sun.rotation_degrees = Vector3(-18, -40, 0)
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 70.0
+	add_child(sun)
+
+
+func _scenery() -> void:
+	_pines()
+	_peaks()
+	_lamps()
+	_village()
+
+
+func _pines() -> void:
+	var trunk := ModelBuilder.cyl(0.25, 1.0)
+	var low := ModelBuilder.cyl(1.4, 2.2, 0.0)
+	var high := ModelBuilder.cyl(1.0, 1.8, 0.0)
+	var cap := ModelBuilder.cyl(0.6, 0.6, 0.0)
+	var parts := [[trunk, Color(0.3, 0.18, 0.08), 0.5], [low, Color(0.05, 0.3, 0.12), 1.9], [high, Color(0.08, 0.35, 0.15), 3.0], [cap, Color(0.95, 0.96, 1.0), 3.6]]
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7071
+	var xforms: Array[Transform3D] = []
+	var i := 6
+	while i < pos.size() - 2:
+		if kind_at(i) != "gap" and kind_at(i) != "tunnel":
+			for side: float in [-1.0, 1.0]:
+				if rng.randf() < 0.55:
+					var out := width[i] * 0.5 + rng.randf_range(4.0, 14.0)
+					var p := pos[i] + right[i] * side * out + Vector3.DOWN * (rng.randf_range(2.0, 6.0) + (out - width[i] * 0.5) * 1.6)
+					var s := rng.randf_range(1.0, 2.2)
+					xforms.append(Transform3D(Basis.from_scale(Vector3.ONE * s), p))
+		i += 3
+	for part in parts:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = part[0]
+		mm.instance_count = xforms.size()
+		for k in xforms.size():
+			var xf: Transform3D = xforms[k]
+			mm.set_instance_transform(k, xf * Transform3D(Basis(), Vector3(0, part[2], 0)))
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = ModelBuilder.mat(part[1])
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mmi)
+
+
+func _peaks() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1999
+	var centre := (pos[0] + pos[pos.size() - 1]) * 0.5
+	for k in 18:
+		var a := k * TAU / 18.0 + rng.randf_range(-0.1, 0.1)
+		var r := rng.randf_range(520.0, 700.0)
+		var h := rng.randf_range(180.0, 330.0)
+		var base := centre + Vector3(cos(a) * r, -120.0, sin(a) * r)
+		var rock := MeshInstance3D.new()
+		rock.mesh = ModelBuilder.cyl(rng.randf_range(120.0, 190.0), h, 0.0)
+		rock.position = base + Vector3.UP * h * 0.5
+		rock.material_override = _m("rock")
+		rock.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(rock)
+		var snowcap := MeshInstance3D.new()
+		var cr: float = (rock.mesh as CylinderMesh).bottom_radius * 0.38
+		snowcap.mesh = ModelBuilder.cyl(cr, h * 0.38, 0.0)
+		snowcap.position = base + Vector3.UP * (h - h * 0.19)
+		snowcap.material_override = _m("snow")
+		snowcap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(snowcap)
+
+
+# Street lamps and reflector posts on the hairpins, mountain-pass style.
+func _lamps() -> void:
+	var post := ModelBuilder.cyl(0.12, 4.5)
+	var bulb := ModelBuilder.sphere(0.35)
+	for si in SECTIONS.size():
+		var s: Dictionary = SECTIONS[si]
+		if not String(s.name).begins_with("Hairpin") and s.name != "Lamp straight":
+			continue
+		var a: int = sec_start[si]
+		var b: int = sec_start[si + 1]
+		var turn := float(s.turn)
+		var side := -signf(turn) if turn != 0.0 else 1.0
+		var i := a + 3
+		while i < b:
+			var base := pos[i] + _rb(i) * side * (width[i] * 0.5 + 0.6) + _ub(i) * _wall_top(i, side)
+			var root := Node3D.new()
+			root.position = base
+			add_child(root)
+			var p := MeshInstance3D.new()
+			p.mesh = post
+			p.position.y = 2.25
+			p.material_override = ModelBuilder.mat(Color(0.25, 0.25, 0.3))
+			root.add_child(p)
+			var bl := MeshInstance3D.new()
+			bl.mesh = bulb
+			bl.position = Vector3(0, 4.6, 0) - right[i] * side * 0.6
+			bl.material_override = ModelBuilder.mat(Color(1.0, 0.8, 0.45), 4.0)
+			root.add_child(bl)
+			var l := OmniLight3D.new()
+			l.light_color = Color(1.0, 0.78, 0.45)
+			l.light_energy = 1.6
+			l.omni_range = 14.0
+			l.position = bl.position
+			root.add_child(l)
+			i += 11
+
+
+func _village() -> void:
+	var a: int = sec_start[FINISH_SECTION] + 10
+	var colors := [Color(0.55, 0.3, 0.15), Color(0.6, 0.35, 0.18), Color(0.5, 0.28, 0.14)]
+	var k := 0
+	var i := a
+	while i < pos.size() - 2:
+		for side: float in [-1.0, 1.0]:
+			var out := width[i] * 0.5 + 9.0
+			var c := pos[i] + right[i] * side * out + Vector3.DOWN * 1.0
+			var root := Node3D.new()
+			root.position = c
+			root.rotation.y = heading[i]
+			add_child(root)
+			ModelBuilder.part(root, ModelBuilder.box(Vector3(7, 4, 6)), Vector3(0, 2, 0), colors[k % 3])
+			var roof := MeshInstance3D.new()
+			var pm := PrismMesh.new()
+			pm.size = Vector3(8.4, 3.0, 7.0)
+			roof.mesh = pm
+			roof.position = Vector3(0, 5.5, 0)
+			roof.material_override = _m("snow")
+			root.add_child(roof)
+			for wx in [-1.8, 1.8]:
+				for wz in [-3.05, 3.05]:
+					ModelBuilder.part(root, ModelBuilder.box(Vector3(1.2, 1.0, 0.1)), Vector3(wx, 2.4, wz), Color(1.0, 0.8, 0.4), Vector3.ZERO, Vector3.ONE, 3.0)
+			k += 1
+		i += 9

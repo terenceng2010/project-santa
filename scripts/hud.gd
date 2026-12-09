@@ -71,9 +71,12 @@ func _process(delta: float) -> void:
 	_feed = _feed.filter(func(f): return f.t > 0.0)
 	feed_label.text = "\n".join(_feed.map(func(f): return f.text))
 
-	var secs := int(ceil(game_match.time_left))
-	var scores: Array = game_match.scores()
-	top_label.text = "RED %d   %d:%02d   %d BLUE\nunder the tree: %d" % [scores[0], secs / 60, secs % 60, scores[1], game_match.presents_at_tree()]
+	if game_match.race:
+		top_label.text = _race_top()
+	else:
+		var secs := int(ceil(game_match.time_left))
+		var scores: Array = game_match.scores()
+		top_label.text = "RED %d   %d:%02d   %d BLUE\nunder the tree: %d" % [scores[0], secs / 60, secs % 60, scores[1], game_match.presents_at_tree()]
 	var tc: Color = Game.TEAM_COLORS[player.team]
 	hp_label.text = "P%d %s  HP %d" % [player.slot + 1, player.stats.name, maxi(0, int(ceil(player.hp)))]
 	hp_label.add_theme_color_override("font_color", tc.lightened(0.4))
@@ -91,8 +94,20 @@ func _process(delta: float) -> void:
 	if not player.can_fire() and not player.dead:
 		weapon_label.text = "Weapons stowed" + (" (driving)" if player.is_driver else "")
 
+	var race: RaceMode = game_match.race
+	var mine: Dictionary = race.racers.get(player.slot, {}) if race else {}
+	center_label.add_theme_font_size_override("font_size", 110 if race and race.clock < 1.5 and not game_match.match_over else 28)
 	if game_match.match_over:
 		center_label.text = game_match.result_text
+	elif race and race.clock < 0.0:
+		center_label.text = "%d" % ceili(-race.clock) if race.clock < -1.0 else "Get set..."
+	elif race and race.clock < 1.5 and race.clock >= 0.0:
+		center_label.text = "GO!"
+	elif race and not mine.is_empty() and mine.finish >= 0.0:
+		var left := RaceMode.FINISH_GRACE - (race.clock - race.first_finish)
+		center_label.text = "FINISHED %s!  %s\nFish: %d\nWaiting for the others... %d" % [RaceMode.ordinal(race.place_of(player.slot)), RaceMode.time_text(mine.finish), mine.fish, maxi(0, ceili(left))]
+	elif race and player.dead:
+		center_label.text = "Splatted! Back at the last checkpoint in %d" % maxi(1, ceili(player.respawn_timer))
 	elif player.dead:
 		center_label.text = "Splatted! Back in %d" % int(ceil(player.respawn_timer))
 	elif player.out_of_ammo() and player.can_fire():
@@ -113,16 +128,53 @@ func _process(delta: float) -> void:
 	elif player.at_home() and player.ammo_needs_refill():
 		prompt = "Refilling ammo"
 	elif player.gliding:
-		prompt = "Gliding"
+		prompt = "Flap-gliding!" if player.char_id == "penguin" else "Gliding"
+	elif race and race.racing() and player.char_id == "penguin" and not player.swimming and player.velocity.y < -3.0:
+		prompt = "Hold jump to flap-glide"
 	elif player.swimming:
 		prompt = "Swimming" + (" (fast!)" if player.char_id == "penguin" else "")
 	prompt_label.text = prompt
 	queue_redraw()
 
 
+func _race_top() -> String:
+	var race: RaceMode = game_match.race
+	var r: Dictionary = race.racers.get(player.slot, {})
+	if r.is_empty():
+		return ""
+	var track := game_match.world as RaceTrack
+	var place := race.place_of(player.slot)
+	var combo := RaceMode.combo_mult(r.combo) if race.clock - r.combo_t < RaceMode.COMBO_WINDOW else 1
+	var fish := "Fish %d" % r.fish + ("  x%d!" % combo if combo > 1 else "")
+	var t := RaceMode.time_text(r.finish if r.finish >= 0.0 else maxf(race.clock, 0.0))
+	return "%s / %d     %s     %s\n%s" % [RaceMode.ordinal(place), race.racers.size(), fish, t, track.section_name(r.progress)]
+
+
+# Race: a strip under the top line with a dot per racer, yours bigger.
+func _draw_race_bar() -> void:
+	var race: RaceMode = game_match.race
+	var track := game_match.world as RaceTrack
+	var w := minf(size.x * 0.5, 520.0)
+	var x0 := (size.x - w) * 0.5
+	var y := 84.0
+	draw_rect(Rect2(x0, y - 2, w, 4), Color(1, 1, 1, 0.45))
+	draw_rect(Rect2(x0 + w - 2, y - 8, 4, 16), Color(1, 0.2, 0.2, 0.9))
+	for slot in race.racers:
+		var r: Dictionary = race.racers[slot]
+		var p: Player = game_match.by_slot.get(slot)
+		var c: Color = Game.TEAM_COLORS[p.team] if p else Color.WHITE
+		var fx := x0 + w * track.progress_fraction(r.progress)
+		var me: bool = slot == player.slot
+		draw_circle(Vector2(fx, y), 7.0 if me else 4.5, Color.WHITE if me else c.lightened(0.2))
+		if me:
+			draw_circle(Vector2(fx, y), 4.5, c)
+
+
 func _draw() -> void:
 	if player == null:
 		return
+	if game_match.race and not game_match.match_over:
+		_draw_race_bar()
 	if game_match.world.is_in_water(player.camera_transform().origin):
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.3, 0.55, 0.35))
 	if player.hurt_flash > 0.0:

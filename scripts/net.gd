@@ -231,6 +231,7 @@ func _on_peer_disconnected(id: int) -> void:
 func _broadcast_lobby() -> void:
 	lobby_changed.emit()
 	if role == Role.HOST and multiplayer.get_peers().size() > 0:
+		map_state.rpc(Game.map_id)
 		lobby_state.rpc(remote_players)
 
 
@@ -356,6 +357,8 @@ func begin_match(configs: Array, slot: int) -> void:
 	my_slot = slot
 	_last_packet = Time.get_ticks_msec() / 1000.0
 	my_choice.ready = false
+	if not configs.is_empty() and Game.MAPS.has(configs[0].get("map", "")):
+		Game.map_id = configs[0].map
 	Game.player_configs = configs
 	get_tree().change_scene_to_file("res://scenes/match.tscn")
 
@@ -396,3 +399,17 @@ func snapshot(data: Array) -> void:
 func send_snapshot(data: Array) -> void:
 	if role == Role.HOST and multiplayer.get_peers().size() > 0:
 		snapshot.rpc(data)
+
+
+# Host: switch map from character select and tell every phone.
+func set_map(id: String) -> void:
+	if Game.MAPS.has(id):
+		Game.map_id = id
+		_broadcast_lobby()
+
+
+# Lobby display only: the match itself takes its map from the "map" key in the begin_match configs.
+@rpc("authority", "reliable")
+func map_state(id: String) -> void:
+	if Game.MAPS.has(id):
+		Game.map_id = id

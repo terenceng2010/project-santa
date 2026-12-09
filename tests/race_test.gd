@@ -1,0 +1,117 @@
+extends Node
+
+# Penguin Run test: godot --headless --fixed-fps 60 --path . res://tests/race_test.tscn
+# Builds the track, checks its shape, then lets simple bots race it end to end.
+
+var failures := 0
+var m
+
+
+func check(cond: bool, what: String) -> void:
+	print(("PASS " if cond else "FAIL ") + what)
+	if not cond:
+		failures += 1
+
+
+func frames(n: int) -> void:
+	for i in n:
+		await get_tree().physics_frame
+
+
+func _ready() -> void:
+	_run.call_deferred()
+
+
+# Bot: look at a point a few samples down the track and hold forward.
+func _steer(p: Player, track: RaceTrack) -> void:
+	var i := track.sample_near(p.global_position)
+	if i < 0:
+		return
+	var j := mini(i + 5, track.sample_count() - 1)
+	var aim := track.pos[j]
+	if p.swimming:
+		aim.y += track.floor_off(j, 0.0) * 0.5
+	var to := aim - p.global_position
+	p.yaw = atan2(-to.x, -to.z)
+	p.pitch = clampf(atan2(to.y, Vector2(to.x, to.z).length()), -0.6, 0.6) if p.swimming else 0.0
+	p.input.forced["move"] = Vector2(0, 1)
+
+
+func _run() -> void:
+	Game.map_id = "penguin_run"
+	Game.player_configs = [
+		{"slot": 0, "team": 0, "character": "penguin", "joy": -1},
+		{"slot": 1, "team": 1, "character": "reindeer", "joy": -1},
+		{"slot": 2, "team": 0, "character": "elf", "joy": -1},
+		{"slot": 3, "team": 1, "character": "snowman", "joy": -1},
+	]
+	m = load("res://scenes/match.tscn").instantiate()
+	get_tree().root.add_child(m)
+	await frames(5)
+	var track := m.world as RaceTrack
+	m.race.save_records = false
+	check(track != null and m.race != null, "race map builds a track and race rules")
+	check(track.sample_count() > 500, "track has %d samples (%.0f m)" % [track.sample_count(), track.sample_count() * RaceTrack.STEP])
+	print("drop: %.0f m" % (track.pos[0].y - track.pos[track.sample_count() - 1].y))
+	# Legs of the track must not cross each other at the same height.
+	var clash := ""
+	for a in range(0, track.sample_count(), 3):
+		for b in range(a + 40, track.sample_count(), 3):
+			var d: Vector3 = track.pos[a] - track.pos[b]
+			var room: float = (track.width[a] + track.width[b]) * 0.5 + 8.0
+			if Vector2(d.x, d.z).length() < room and absf(d.y) < 14.0:
+				clash = "%s / %s" % [track.section_name(a), track.section_name(b)]
+				break
+		if clash != "":
+			break
+	check(clash == "", "no overlapping legs " + clash)
+	check(m.race.fish.size() > 60, "%d fish along the track" % m.race.fish.size())
+	check(m.bells.size() >= 4, "ammo bells along the track")
+	check(m.presents.is_empty(), "no presents on the race map")
+	var peng: Player = m.players[0]
+	var deer: Player = m.players[1]
+	check(peng.is_foe(m.players[2]), "free-for-all: same colour is still a foe")
+	await frames(30)
+	var start := peng.global_position
+	peng.input.forced["move"] = Vector2(0, 1)
+	await frames(30)
+	check(peng.frozen and peng.global_position.distance_to(start) < 0.2, "racers are held on the grid during the countdown")
+	check(track.surface_point(track.start_gate_sample, 0).distance_to(start) < 20.0, "grid is at the start gate")
+	await frames(int(RaceMode.COUNTDOWN * 60) - 50)
+	check(m.race.racing() and not peng.frozen, "GO after the countdown")
+
+	var report := {}
+	var deaths := {}
+	var t := 0
+	var last_section := {}
+	while t < 60 * 300 and not m.match_over:
+		for p in m.players:
+			_steer(p, track)
+			if p.dead and p.respawn_timer > track.respawn_time() - 0.02:
+				deaths[p.slot] = deaths.get(p.slot, 0) + 1
+				var di := track.sample_near(p.global_position)
+				print("  death: %s at %s (%s, lat %.1f, dy %.1f)" % [m.race.racers[p.slot].name, RaceMode.time_text(m.race.clock), track.section_name(di), track.lateral(di, p.global_position), p.global_position.y - track.pos[di].y])
+			var r: Dictionary = m.race.racers[p.slot]
+			var sn := track.section_name(r.progress)
+			if last_section.get(p.slot, "") != sn:
+				last_section[p.slot] = sn
+				report["%d %s" % [p.slot, sn]] = m.race.clock
+		await get_tree().physics_frame
+		t += 1
+	for p in m.players:
+		var r: Dictionary = m.race.racers[p.slot]
+		print("%s: %s, fish %d, progress %d%%, deaths %d" % [r.name, RaceMode.time_text(r.finish) if r.finish >= 0.0 else "DNF", r.fish, int(track.progress_fraction(r.progress) * 100), deaths.get(p.slot, 0)])
+	var keys := report.keys()
+	for k in keys:
+		if k.begins_with("0 ") or k.begins_with("3 "):
+			print("  ", k, " @ ", RaceMode.time_text(report[k]))
+	check(m.race.racers[0].finish > 0.0, "penguin bot finishes the run")
+	check(m.race.racers[1].finish > 0.0, "reindeer bot finishes the run")
+	check(m.race.racers[0].fish > 0, "penguin picked up fish")
+	check(m.race.racers[0].finish < m.race.racers[1].finish or m.race.racers[1].finish < 0.0, "penguin beats the reindeer")
+	check(m.match_over and m.result_text.contains("FISH SCORE"), "results show both boards")
+	var recs := {"times": [{"name": "P1 Penguin", "time": 61.25}], "fish": [{"name": "P3 Elf", "fish": 420}]}
+	check(RaceMode.records_text(recs) == "Track record: P1 Penguin 1:01.2     Most fish: P3 Elf 420", "records line for the lobby")
+	print(m.result_text)
+	print("RACE TEST DONE, failures: %d" % failures)
+	get_tree().quit(1 if failures > 0 else 0)
