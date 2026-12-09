@@ -668,18 +668,6 @@ func _portals() -> void:
 			body.add_child(cs)
 			ModelBuilder.part(body, ModelBuilder.box(sh.size), Vector3.ZERO, Color(0.36, 0.36, 0.42))
 			add_child(body)
-		# The mountain the tunnel runs through.
-		var mid: int = (a + b) / 2
-		var mountain := MeshInstance3D.new()
-		mountain.mesh = ModelBuilder.cyl(48.0, 50.0, 6.0)
-		mountain.position = pos[mid] + Vector3.UP * 22.0
-		mountain.material_override = _m("rock")
-		add_child(mountain)
-		var cap := MeshInstance3D.new()
-		cap.mesh = ModelBuilder.cyl(20.0, 10.0, 0.0)
-		cap.position = pos[mid] + Vector3.UP * 52.0
-		cap.material_override = _m("snow")
-		add_child(cap)
 
 
 func _boost_arrows() -> void:
@@ -776,44 +764,228 @@ func _environment() -> void:
 
 
 func _scenery() -> void:
-	_pines()
+	var t0 := Time.get_ticks_msec()
+	_terrain()
+	_forest()
+	print_verbose("Penguin Run landscape built in %d ms" % (Time.get_ticks_msec() - t0))
 	_peaks()
 	_lamps()
 	_village()
 
 
-func _pines() -> void:
-	var trunk := ModelBuilder.cyl(0.25, 1.0)
-	var low := ModelBuilder.cyl(1.4, 2.2, 0.0)
-	var high := ModelBuilder.cyl(1.0, 1.8, 0.0)
-	var cap := ModelBuilder.cyl(0.6, 0.6, 0.0)
-	var parts := [[trunk, Color(0.3, 0.18, 0.08), 0.5], [low, Color(0.05, 0.3, 0.12), 1.9], [high, Color(0.08, 0.35, 0.15), 3.0], [cap, Color(0.95, 0.96, 1.0), 3.6]]
+# --- Landscape --------------------------------------------------------------------------------
+# A heightfield mountainside the track is cut into: it sits just under the road next to the
+# track, rises into slopes and ridges away from it, drops into the gorges under the jumps and
+# heaps up over the water tunnel. Pine forest, rocks and snow cover it.
+
+const TERRAIN_STEP := 10.0
+const TERRAIN_MARGIN := 170.0
+
+var _t_origin := Vector2.ZERO
+var _t_size := Vector2i.ZERO
+var _t_h := PackedFloat32Array()
+var _t_d := PackedFloat32Array()
+
+
+func _terrain_offset(i: int) -> float:
+	var k := kind_at(i)
+	if k == "gap":
+		return -34.0
+	if k == "tunnel":
+		var s := sec_s[i]
+		var l := section_len(i)
+		return 16.0 * smoothstep(4.0, 14.0, s) * smoothstep(0.0, 10.0, l - s)
+	return 0.0
+
+
+func _terrain() -> void:
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	for p in pos:
+		lo = Vector2(minf(lo.x, p.x), minf(lo.y, p.z))
+		hi = Vector2(maxf(hi.x, p.x), maxf(hi.y, p.z))
+	lo -= Vector2.ONE * TERRAIN_MARGIN
+	hi += Vector2.ONE * TERRAIN_MARGIN
+	_t_origin = lo
+	_t_size = Vector2i(ceili((hi.x - lo.x) / TERRAIN_STEP) + 1, ceili((hi.y - lo.y) / TERRAIN_STEP) + 1)
+	var noise := FastNoiseLite.new()
+	noise.seed = 4242
+	noise.frequency = 0.008
+	noise.fractal_octaves = 4
+	var ridge := FastNoiseLite.new()
+	ridge.seed = 77
+	ridge.frequency = 0.003
+	# Coarse copy of the centre line for blending heights.
+	var cs: Array[int] = []
+	for i in range(0, pos.size(), 4):
+		cs.append(i)
+	_t_h.resize(_t_size.x * _t_size.y)
+	_t_d.resize(_t_size.x * _t_size.y)
+	for gz in _t_size.y:
+		for gx in _t_size.x:
+			var x := lo.x + gx * TERRAIN_STEP
+			var z := lo.y + gz * TERRAIN_STEP
+			var dmin := INF
+			var near := 0
+			var wsum := 0.0
+			var hsum := 0.0
+			for i in cs:
+				var dx := pos[i].x - x
+				var dz := pos[i].z - z
+				var d2 := dx * dx + dz * dz
+				if d2 < dmin:
+					dmin = d2
+					near = i
+				var w := 1.0 / (d2 + 400.0)
+				w *= w
+				wsum += w
+				hsum += w * (pos[i].y + _terrain_offset(i))
+			# Refine the nearest sample on the fine line.
+			for j in range(maxi(0, near - 4), mini(pos.size(), near + 5)):
+				var dx := pos[j].x - x
+				var dz := pos[j].z - z
+				var d2 := dx * dx + dz * dz
+				if d2 < dmin:
+					dmin = d2
+					near = j
+			var d := sqrt(dmin)
+			var edge := width[near] * 0.5 + 2.0
+			var base := hsum / wsum
+			var away := maxf(0.0, d - edge)
+			var rise := away * 0.42 + absf(ridge.get_noise_2d(x, z)) * minf(away, 120.0) * 0.9
+			var h := base - 2.5 + rise + noise.get_noise_2d(x, z) * 16.0 * clampf(away / 50.0, 0.0, 1.0)
+			# Never poke through the road or the tunnel.
+			var road := pos[near].y + _terrain_offset(near)
+			if kind_at(near) == "tunnel":
+				road = pos[near].y - TUNNEL_FLOOR
+			if d < edge + 4.0:
+				if kind_at(near) == "tunnel" and d < edge:
+					h = maxf(h, pos[near].y + _terrain_offset(near))
+				else:
+					h = minf(h, road - 2.0)
+			_t_h[gz * _t_size.x + gx] = h
+			_t_d[gz * _t_size.x + gx] = d - edge
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var snow := Color(0.92, 0.94, 1.0)
+	var rock := Color(0.42, 0.42, 0.48)
+	var forest := Color(0.78, 0.84, 0.88)
+	for gz in _t_size.y - 1:
+		for gx in _t_size.x - 1:
+			var q: Array[Vector3] = [_tv(gx, gz), _tv(gx + 1, gz), _tv(gx + 1, gz + 1), _tv(gx, gz + 1)]
+			var n := (q[2] - q[0]).cross(q[1] - q[3]).normalized()
+			if n.y < 0.0:
+				n = -n
+			var c := snow
+			if n.y < 0.72:
+				c = rock
+			elif n.y < 0.86:
+				c = snow.lerp(rock, 0.45)
+			elif _t_d[gz * _t_size.x + gx] > 20.0 and n.y > 0.95:
+				c = forest
+			for k in [0, 1, 2, 0, 2, 3]:
+				st.set_color(c)
+				st.add_vertex(q[k])
+	st.generate_normals()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	var m := StandardMaterial3D.new()
+	m.vertex_color_use_as_albedo = true
+	m.roughness = 0.95
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+
+
+func _tv(gx: int, gz: int) -> Vector3:
+	return Vector3(_t_origin.x + gx * TERRAIN_STEP, _t_h[gz * _t_size.x + gx], _t_origin.y + gz * TERRAIN_STEP)
+
+
+# Terrain height and distance from the road edge at any point, from the grid.
+func terrain_at(x: float, z: float) -> Vector2:
+	var fx := clampf((x - _t_origin.x) / TERRAIN_STEP, 0.0, _t_size.x - 1.001)
+	var fz := clampf((z - _t_origin.y) / TERRAIN_STEP, 0.0, _t_size.y - 1.001)
+	var gx := int(fx)
+	var gz := int(fz)
+	var tx := fx - gx
+	var tz := fz - gz
+	var k := gz * _t_size.x + gx
+	var h := lerpf(lerpf(_t_h[k], _t_h[k + 1], tx), lerpf(_t_h[k + _t_size.x], _t_h[k + _t_size.x + 1], tx), tz)
+	var d := lerpf(lerpf(_t_d[k], _t_d[k + 1], tx), lerpf(_t_d[k + _t_size.x], _t_d[k + _t_size.x + 1], tx), tz)
+	return Vector2(h, d)
+
+
+func _forest() -> void:
+	var trunk := ModelBuilder.cyl(0.25, 1.2)
+	trunk.radial_segments = 6
+	var low := ModelBuilder.cyl(1.6, 2.6, 0.0)
+	low.radial_segments = 8
+	var mid := ModelBuilder.cyl(1.15, 2.2, 0.0)
+	mid.radial_segments = 8
+	var cap := ModelBuilder.cyl(0.65, 1.0, 0.0)
+	cap.radial_segments = 8
+	var boulder := ModelBuilder.sphere(1.0)
+	boulder.radial_segments = 7
+	boulder.rings = 4
+	var parts := [[trunk, Color(0.3, 0.18, 0.08), 0.6], [low, Color(0.05, 0.27, 0.12), 2.2], [mid, Color(0.07, 0.33, 0.15), 3.6], [cap, Color(0.95, 0.96, 1.0), 4.6]]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 7071
-	var xforms: Array[Transform3D] = []
-	var i := 6
-	while i < pos.size() - 2:
-		if kind_at(i) != "gap" and kind_at(i) != "tunnel":
+	var trees: Array[Transform3D] = []
+	var rocks: Array[Transform3D] = []
+	var clump := FastNoiseLite.new()
+	clump.seed = 99
+	clump.frequency = 0.02
+	var tries := 0
+	var area := Vector2(_t_size.x - 1, _t_size.y - 1) * TERRAIN_STEP
+	while trees.size() < 2600 and tries < 30000:
+		tries += 1
+		var x := _t_origin.x + rng.randf() * area.x
+		var z := _t_origin.y + rng.randf() * area.y
+		var td := terrain_at(x, z)
+		if td.y < 2.5:
+			continue
+		# Thicker woods near the road, clumps and clearings further out, bare high slopes.
+		var density := 0.75 if td.y < 30.0 else 0.35
+		density += clump.get_noise_2d(x, z) * 0.6
+		var i := sample_near(Vector3(x, td.x, z))
+		if i >= 0 and td.x > pos[i].y + 35.0:
+			density *= 0.3
+		if rng.randf() > density:
+			if rng.randf() < 0.04:
+				var r := rng.randf_range(0.8, 2.6)
+				rocks.append(Transform3D(Basis.from_euler(Vector3(rng.randf(), rng.randf() * TAU, 0)).scaled(Vector3(r * 1.3, r * 0.8, r)), Vector3(x, td.x + r * 0.2, z)))
+			continue
+		var sc := rng.randf_range(0.9, 2.3)
+		trees.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * sc), Vector3(x, td.x - 0.3, z)))
+	# A line of trees just off the road edge on both sides, so the pass feels cut through the woods.
+	var i2 := 4
+	while i2 < pos.size() - 2:
+		if kind_at(i2) != "gap" and kind_at(i2) != "tunnel":
 			for side: float in [-1.0, 1.0]:
-				if rng.randf() < 0.55:
-					var out := width[i] * 0.5 + rng.randf_range(4.0, 14.0)
-					var p := pos[i] + right[i] * side * out + Vector3.DOWN * (rng.randf_range(2.0, 6.0) + (out - width[i] * 0.5) * 1.6)
-					var s := rng.randf_range(1.0, 2.2)
-					xforms.append(Transform3D(Basis.from_scale(Vector3.ONE * s), p))
-		i += 3
+				if rng.randf() < 0.7:
+					var out := width[i2] * 0.5 + rng.randf_range(3.5, 9.0)
+					var p := pos[i2] + right[i2] * side * out
+					var td := terrain_at(p.x, p.z)
+					if td.y > 1.5:
+						trees.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3.ONE * rng.randf_range(1.0, 1.9)), Vector3(p.x, td.x - 0.3, p.z)))
+		i2 += 2
 	for part in parts:
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.mesh = part[0]
-		mm.instance_count = xforms.size()
-		for k in xforms.size():
-			var xf: Transform3D = xforms[k]
-			mm.set_instance_transform(k, xf * Transform3D(Basis(), Vector3(0, part[2], 0)))
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = ModelBuilder.mat(part[1])
-		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(mmi)
+		_multimesh(part[0], ModelBuilder.mat(part[1]), trees, Transform3D(Basis(), Vector3(0, part[2], 0)))
+	_multimesh(boulder, ModelBuilder.mat(Color(0.45, 0.45, 0.5), 0.0, 0.95), rocks, Transform3D())
+
+
+func _multimesh(mesh: Mesh, mat: Material, xforms: Array[Transform3D], local: Transform3D) -> void:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = xforms.size()
+	for k in xforms.size():
+		mm.set_instance_transform(k, xforms[k] * local)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mmi)
 
 
 func _peaks() -> void:
@@ -822,11 +994,12 @@ func _peaks() -> void:
 	var centre := (pos[0] + pos[pos.size() - 1]) * 0.5
 	for k in 18:
 		var a := k * TAU / 18.0 + rng.randf_range(-0.1, 0.1)
-		var r := rng.randf_range(520.0, 700.0)
-		var h := rng.randf_range(180.0, 330.0)
-		var base := centre + Vector3(cos(a) * r, -120.0, sin(a) * r)
+		var r := rng.randf_range(820.0, 1000.0)
+		var h := rng.randf_range(300.0, 480.0)
+		var base := centre + Vector3(cos(a) * r, -160.0, sin(a) * r)
 		var rock := MeshInstance3D.new()
-		rock.mesh = ModelBuilder.cyl(rng.randf_range(120.0, 190.0), h, 0.0)
+		rock.mesh = ModelBuilder.cyl(rng.randf_range(200.0, 300.0), h, 0.0)
+		(rock.mesh as CylinderMesh).radial_segments = 7
 		rock.position = base + Vector3.UP * h * 0.5
 		rock.material_override = _m("rock")
 		rock.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
