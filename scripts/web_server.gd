@@ -31,6 +31,10 @@ func is_running() -> bool:
 
 
 static func find_web_build() -> String:
+	var args := OS.get_cmdline_user_args()
+	var i := args.find("--web-root")
+	if i >= 0 and i + 1 < args.size():
+		return args[i + 1]
 	var exe_dir := OS.get_executable_path().get_base_dir()
 	var candidates := [
 		ProjectSettings.globalize_path("res://build/web"),

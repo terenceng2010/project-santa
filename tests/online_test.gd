@@ -5,7 +5,8 @@ extends Node
 #   godot --headless --path . res://tests/online_test.tscn -- server --ws-port 8912 --http-port 8913
 #   godot --headless --path . res://tests/online_test.tscn -- alice --ws-port 8912 --fake-lag 150
 #   godot --headless --path . res://tests/online_test.tscn -- bob --ws-port 8912
-# Alice connects straight to the game port; Bob goes through the web server's /ws pass-through.
+# Alice connects straight to the game port; Bob goes through the web server's /ws pass-through
+# (or wherever --bob-url points, such as a local Caddy in front of the server).
 
 const CODE := "ABCD"
 const A_SPOT := Vector3(30, 0.2, -12)
@@ -198,7 +199,8 @@ func _bob() -> void:
 	Net.my_name = "Bob"
 	Net.my_choice = {"team": 1, "character": "reindeer", "ready": false}
 	Net.join_code = CODE
-	Net.join("ws://127.0.0.1:8913/ws")
+	var url := Net._arg("--bob-url", "ws://127.0.0.1:8913/ws")
+	Net.join(url)
 	var ok: bool = await _until(func(): return Net._connected_now() and Net.remote_players.has(multiplayer.get_unique_id()), 10.0)
 	check(ok, "Bob got in through the /ws pass-through")
 	var started: bool = await _until(func(): return _match() != null and _match().own_player != null, 30.0)

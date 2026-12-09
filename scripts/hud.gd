@@ -136,7 +136,7 @@ func _net_text() -> String:
 		t += "\nSnapshots %.0f/s, %.1f KB each (%.0f KB/s)" % [Net.snapshots_per_sec, Net.snapshot_bytes / 1024.0, Net.snapshots_per_sec * Net.snapshot_bytes / 1024.0]
 		t += "\nShown %.0f ms behind, %d inputs unconfirmed" % [Net.interp_delay_ms(), game_match.pending_cmds.size()]
 		t += "\nLast correction %.2f m%s" % [game_match.last_correction, "" if player.can_predict() else " (not predicting)"]
-	else:
+	elif player.input.kind != PlayerInput.Kind.TOUCH:
 		t += "   F3: details"
 	return t
 

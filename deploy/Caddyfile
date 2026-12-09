@@ -1,0 +1,27 @@
+# Caddy serves the web build over HTTPS (certificate from Let's Encrypt, automatic) and passes
+# /ws through to the game server, which only listens on the VPS itself.
+# setup-vps.sh replaces game.example.com with your domain.
+
+game.example.com {
+	encode {
+		zstd
+		gzip
+		match {
+			header Content-Type text/*
+			header Content-Type application/javascript*
+			header Content-Type application/wasm*
+			header Content-Type application/octet-stream*
+		}
+	}
+
+	handle /ws* {
+		reverse_proxy 127.0.0.1:8910
+	}
+
+	handle {
+		root * /opt/project-santa/web
+		file_server
+		# Friends should always get the build that matches the running server.
+		header Cache-Control "no-cache"
+	}
+}
