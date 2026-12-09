@@ -76,6 +76,8 @@ func _ready() -> void:
 	_spawn_bells()
 	_build_pause_menu()
 	_warm_up_effects()
+	if race:
+		_warm_up_world()
 	Sfx.play("start")
 	if _has_mouse_player():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -809,6 +811,96 @@ func _warm_up_effects() -> void:
 				mi.scale = Vector3.ONE * 0.01
 				i += 1
 	get_tree().create_timer(0.3).timeout.connect(holder.queue_free)
+
+# The race track has far more kinds of surface than the heist map, and most are out of sight
+# from the start (ice, water, the cave crystals, the village, the winter house's glass, fire and
+# smoke). Each kind is drawn once, tiny, in front of every camera during the countdown so the
+# graphics driver builds its shaders then rather than with a hitch the first time one comes
+# into view mid-race.
+func _warm_up_world() -> void:
+	var seen := {}
+	var samples: Array[Node3D] = []
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.5
+	sphere.height = 1.0
+	sphere.radial_segments = 6
+	sphere.rings = 3
+	for g in world.find_children("*", "GeometryInstance3D", true, false):
+		var mats: Array[Material] = []
+		var kind := "mesh"
+		if g is CPUParticles3D:
+			kind = "particles"
+			if g.mesh:
+				for k in g.mesh.get_surface_count():
+					if g.mesh.surface_get_material(k):
+						mats.append(g.mesh.surface_get_material(k))
+		elif g is MultiMeshInstance3D:
+			kind = "multi"
+		if g.material_override:
+			mats.append(g.material_override)
+		elif g is MeshInstance3D and g.mesh:
+			for k in g.mesh.get_surface_count():
+				var mt: Material = g.get_active_material(k)
+				if mt:
+					mats.append(mt)
+		for mt in mats:
+			var key := kind + _variant_key(mt)
+			if seen.has(key):
+				continue
+			seen[key] = true
+			var n: Node3D
+			match kind:
+				"particles":
+					var cp: CPUParticles3D = g.duplicate()
+					cp.local_coords = true
+					cp.amount = 2
+					n = cp
+				"multi":
+					var mmi := MultiMeshInstance3D.new()
+					var mm := MultiMesh.new()
+					mm.transform_format = MultiMesh.TRANSFORM_3D
+					mm.use_colors = (g as MultiMeshInstance3D).multimesh.use_colors
+					mm.mesh = sphere
+					mm.instance_count = 1
+					mmi.multimesh = mm
+					mmi.material_override = mt
+					n = mmi
+				_:
+					var mi := MeshInstance3D.new()
+					mi.mesh = sphere
+					mi.material_override = mt
+					n = mi
+			samples.append(n)
+	var holder := Node3D.new()
+	arena.add_child(holder)
+	for p in players:
+		if p.camera == null and p != own_player:
+			continue
+		# Just under the road a few metres ahead: inside the view, so they get drawn and their
+		# shaders built, but hidden by the snow, so nobody sees them (and they don't glow).
+		var xf := p.camera_transform()
+		var ahead := -xf.basis.z
+		ahead.y = 0.0
+		ahead = ahead.normalized()
+		var spot := p.global_position + ahead * 6.0 + Vector3.DOWN * 1.2
+		var i := 0
+		for src in samples:
+			var n: Node3D = src.duplicate()
+			holder.add_child(n)
+			n.global_transform = Transform3D(Basis().scaled(Vector3.ONE * 0.1), spot + xf.basis.x * ((i % 10 - 5) * 0.12) + Vector3.DOWN * (i / 10) * 0.12)
+			i += 1
+	for src in samples:
+		src.free()
+	var t := get_tree().create_timer(RaceMode.COUNTDOWN - 0.5)
+	t.timeout.connect(holder.queue_free)
+
+
+func _variant_key(mt: Material) -> String:
+	if mt is BaseMaterial3D:
+		var b := mt as BaseMaterial3D
+		return str([b.transparency, b.shading_mode, b.emission_enabled, b.cull_mode, b.billboard_mode, b.vertex_color_use_as_albedo, b.albedo_texture != null, b.normal_enabled, b.blend_mode, b.uv1_triplanar, b.no_depth_test, b.metallic > 0.0])
+	return str(mt.get_instance_id()) if mt else "none"
+
 
 func _end_match() -> void:
 	match_over = true
