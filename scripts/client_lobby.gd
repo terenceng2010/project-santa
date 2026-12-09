@@ -16,6 +16,7 @@ var name_edit: LineEdit
 var code_row: HBoxContainer
 var code_edit: LineEdit
 var start_button: Button
+var build_label: Label
 var leader_row: HBoxContainer
 var map_cycle: Button
 var tags_button: Button
@@ -31,6 +32,7 @@ func _ready() -> void:
 	name = "ClientLobby"
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_build_ui()
+	build_label = BuildInfo.add_build_label(self)
 	Net.lobby_changed.connect(_refresh)
 	Net.joined.connect(_refresh)
 	Net.connection_lost.connect(_refresh)
@@ -315,6 +317,8 @@ func _refresh() -> void:
 	retry.text = "Reload page" if Net.refused_kind == "version" and OS.has_feature("web") else "Try again"
 	code_row.visible = Net.refused and Net.refused_kind == "code"
 	var info: Dictionary = Net.lobby_info
+	var host_build: String = info.get("build", "") if connected else ""
+	build_label.text = "this page: %s%s" % [BuildInfo.label(), "\nhost: %s" % host_build if host_build != "" else ""]
 	var my_entry: Dictionary = Net.remote_players.get(multiplayer.get_unique_id(), {}) if connected else {}
 	var leading: bool = connected and my_entry.get("leader", false) and not info.get("in_match", false)
 	start_button.visible = leading

@@ -97,6 +97,8 @@ The PC always hosts. People at the PC play split-screen as above, and friends jo
 2. Run the game on the PC. The character-select screen shows "Phones join at http://192.168.x.x:8080". The first time, Windows Firewall asks about Godot; allow it on private networks.
 3. Friends open that address on their phone (same Wi-Fi, not a guest network), pick a character and team, and tap READY. The match starts when every player, local and phone, is ready and both teams have someone.
 
+**Versions.** The bottom-right corner of the lobby shows a small label like `build ce80ac · ffc37a8`: a fingerprint of the game code, then the git commit. A browser's lobby shows its own and the host's. If they differ, the browser refuses to join and says so: export the web build again (step 1), then reload the page. The fingerprint goes into every export through the small `addons/build_stamp` editor plugin, which is switched on in the project.
+
 On the phone: drag on the left side to move, drag on the right side to aim, and use the FIRE, JUMP, MELEE, ZOOM, SWAP, USE and DROP buttons. Dragging while holding FIRE also aims. ZOOM is a tap toggle on phones: it stays on until you tap it again, swap weapon, melee or get splatted. There is no player cap: every phone that joins gets a player. If a phone locks or loses Wi-Fi mid-match, it reconnects by itself and gets its player back. The TV plays phone players' sounds quieter the further they are from the on-screen players. Phones play their own shot, hit, hurt and splash sounds; the TV plays everything.
 
 On the TV, Tab (or a gamepad's Back/Select button) switches between the split-screen views and an overview camera. If nobody is playing at the PC, the TV shows the overview.

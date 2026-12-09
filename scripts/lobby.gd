@@ -22,6 +22,7 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	Game.menu_scene = "res://scenes/lobby.tscn"
 	Net.host()
+	BuildInfo.add_build_label(self)
 	_build_background()
 	_build_layout()
 	_refresh_pads()

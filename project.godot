@@ -14,6 +14,10 @@ Game="*res://scripts/game.gd"
 Sfx="*res://scripts/sfx.gd"
 Net="*res://scripts/net.gd"
 
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/build_stamp/plugin.cfg")
+
 [display]
 
 window/size/viewport_width=1600

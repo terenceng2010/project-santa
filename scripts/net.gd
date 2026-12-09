@@ -68,6 +68,10 @@ var stale_page_at := -100000
 # Client: when we connected, and whether the host's fingerprint has arrived.
 var _connected_at := 0
 var _handshake_done := false
+var _host_matches := false
+var _session_up := false
+# Client: the host's fingerprint, to show next to ours when they differ.
+var host_protocol := ""
 var _ever_connected := false
 var _first_tries := 0
 var _reconnect_left := 0.0
@@ -157,6 +161,7 @@ func host() -> void:
 	var http_port := _arg("--http-port", str(HTTP_PORT) if ws_port == WS_PORT else "0").to_int()
 	if http_port > 0:
 		web_server.start(http_port, bind_address)
+	log_line("%s" % BuildInfo.label())
 	log_line("Hosting on port %d%s%s" % [ws_port, " (bound to %s)" % bind_address if bind_address != "*" else "", ", join code required" if server_code != "" else ""])
 
 
@@ -165,6 +170,9 @@ func join(address: String) -> void:
 		token = _make_token()
 	refused = false
 	refused_kind = ""
+	_handshake_done = false
+	_host_matches = false
+	_session_up = false
 	host_address = address
 	peer = _new_peer()
 	var url := address if address.begins_with("ws") else "ws://%s:%d" % [address, ws_port]
@@ -210,7 +218,9 @@ func _make_token() -> String:
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	protocol = _protocol_fingerprint()
+	# "<code hash>|<network functions hash>". The code hash is the strict check; the second part
+	# covers a build made without the stamp plugin.
+	protocol = "%s|%s" % [BuildInfo.code_hash(), _protocol_fingerprint()]
 	var args := OS.get_cmdline_user_args()
 	# Tests pass --ws-port so they can run beside a real game on the default port.
 	ws_port = _arg("--ws-port", str(WS_PORT)).to_int()
@@ -370,18 +380,32 @@ static func clean_name(n: String) -> String:
 # --- Version handshake -------------------------------------------------------------------------
 
 func _protocol_fingerprint() -> String:
-	var parts: Array[String] = []
-	var cfg = get_script().get_rpc_config() if get_script().has_method("get_rpc_config") else {}
+	# Only the names of the network functions (sorted, as Godot numbers them), so the fingerprint is
+	# the same in the editor, a desktop export and a web export of the same code.
+	var names: Array = []
+	var cfg = get_script().get_rpc_config() if get_script().has_method("get_rpc_config") else null
 	if cfg is Dictionary and not cfg.is_empty():
-		var names: Array = cfg.keys()
-		names.sort()
-		for n in names:
-			parts.append("%s:%s" % [n, JSON.stringify(cfg[n])])
+		names = cfg.keys().map(func(n): return str(n))
 	else:
-		for m in get_script().get_script_method_list():
-			parts.append(m.name)
-		parts.sort()
-	return ",".join(parts).md5_text().substr(0, 12)
+		names = get_script().get_script_method_list().map(func(m): return str(m.name))
+	names.sort()
+	return ",".join(names).md5_text().substr(0, 6)
+
+
+# Same code if both know their code hash; otherwise at least the same network functions.
+static func same_version(a: String, b: String) -> bool:
+	var pa := a.split("|")
+	var pb := b.split("|")
+	if pa.size() < 2 or pb.size() < 2:
+		return a == b
+	if pa[0] != "" and pb[0] != "":
+		return pa[0] == pb[0]
+	return pa[1] == pb[1]
+
+
+static func short_version(p: String) -> String:
+	var parts := p.split("|")
+	return parts[0].substr(0, 6) if parts[0] != "" else "net " + parts[-1]
 
 
 func _listen_for_handshake() -> void:
@@ -400,22 +424,25 @@ func _on_peer_packet(id: int, packet: PackedByteArray) -> void:
 		return
 	var theirs := text.trim_prefix(HANDSHAKE)
 	if role == Role.HOST:
-		if theirs == protocol:
+		if same_version(theirs, protocol):
 			_verified[id] = true
 		else:
 			_stale_peer(id)
 	elif role == Role.CLIENT:
+		# In a browser this can arrive before "connected" does, so hello waits for whichever is last.
 		_handshake_done = true
-		if theirs == protocol:
-			_send_hello()
-		else:
+		host_protocol = theirs
+		_host_matches = same_version(theirs, protocol)
+		if not _host_matches:
 			_refuse_version()
+		elif _session_up:
+			_send_hello()
 
 
 func _refuse_version() -> void:
 	refused = true
 	refused_kind = "version"
-	status_text = "This page is from a different version of the game than the host. Reload the page. If that doesn't help, the host needs to export the web build again (see the README)."
+	status_text = "This page is from a different version of the game than the host (this page: build %s, host: %s). Reload the page. If that doesn't help, the host needs to export the web build again (see the README)." % [short_version(protocol), "build " + short_version(host_protocol) if host_protocol != "" else "a build from before version checks"]
 	if peer:
 		peer.close()
 	connection_lost.emit()
@@ -477,6 +504,7 @@ func _broadcast_lobby() -> void:
 	for id in remote_players:
 		remote_players[id].leader = id == leader
 	lobby_info.dedicated = dedicated
+	lobby_info.build = BuildInfo.label()
 	lobby_info.tags = Game.name_tags
 	lobby_changed.emit()
 	if role == Role.HOST and multiplayer.get_peers().size() > 0:
@@ -672,8 +700,10 @@ func _on_connected() -> void:
 	joined.emit()
 	# Show the host our fingerprint; hello follows once the host's fingerprint matches ours.
 	_connected_at = Time.get_ticks_msec()
-	_handshake_done = false
+	_session_up = true
 	_send_handshake(1)
+	if _host_matches:
+		_send_hello()
 
 
 func _send_hello() -> void:
