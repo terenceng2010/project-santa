@@ -54,6 +54,20 @@ var public_url := ""
 # Client: identifies this device across reconnects, so the host can hand back its player.
 var token := ""
 var refused := false
+# Why the host turned us away: "code" (wrong or missing join code) or "version" (old page).
+var refused_kind := ""
+# Fingerprint of this build's network messages. Godot matches remote calls by their position in
+# this list, so a page exported from older code would silently call the wrong functions. The host
+# and each client swap fingerprints before anything else and refuse a mismatch with a clear message.
+var protocol := ""
+const HANDSHAKE := "SANTA-PROTOCOL:"
+# Host: peers whose fingerprint matched; nothing else they send is acted on until then.
+var _verified := {}
+# Host: last time a device with an out-of-date page tried to join (msec), for the lobby warning.
+var stale_page_at := -100000
+# Client: when we connected, and whether the host's fingerprint has arrived.
+var _connected_at := 0
+var _handshake_done := false
 var _ever_connected := false
 var _first_tries := 0
 var _reconnect_left := 0.0
@@ -136,6 +150,7 @@ func host() -> void:
 	if not multiplayer.peer_connected.is_connected(_on_peer_connected):
 		multiplayer.peer_connected.connect(_on_peer_connected)
 		multiplayer.peer_disconnected.connect(_on_peer_disconnected)
+	_listen_for_handshake()
 	web_server = WebServer.new()
 	web_server.ws_port = ws_port
 	add_child(web_server)
@@ -149,6 +164,7 @@ func join(address: String) -> void:
 	if token == "":
 		token = _make_token()
 	refused = false
+	refused_kind = ""
 	host_address = address
 	peer = _new_peer()
 	var url := address if address.begins_with("ws") else "ws://%s:%d" % [address, ws_port]
@@ -163,6 +179,7 @@ func join(address: String) -> void:
 		multiplayer.connected_to_server.connect(_on_connected)
 		multiplayer.connection_failed.connect(_on_connection_failed)
 		multiplayer.server_disconnected.connect(_on_server_disconnected)
+	_listen_for_handshake()
 
 
 # Where a client connects when nobody said: the page's own server. An https page goes through
@@ -193,6 +210,7 @@ func _make_token() -> String:
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	protocol = _protocol_fingerprint()
 	var args := OS.get_cmdline_user_args()
 	# Tests pass --ws-port so they can run beside a real game on the default port.
 	ws_port = _arg("--ws-port", str(WS_PORT)).to_int()
@@ -230,6 +248,10 @@ func _process(delta: float) -> void:
 			_last_packet = now
 		elif now - _last_packet > STALE_SECONDS + fake_lag_ms / 1000.0:
 			_drop_and_reconnect("Connection stalled, reconnecting...")
+		# A host from before the handshake never sends its fingerprint.
+		if not _handshake_done and Time.get_ticks_msec() - _connected_at > 3000:
+			_refuse_version()
+			return
 		_ping_t -= delta
 		if _ping_t <= 0.0:
 			_ping_t = 1.0
@@ -345,15 +367,88 @@ static func clean_name(n: String) -> String:
 	return out.substr(0, NAME_MAX).strip_edges()
 
 
+# --- Version handshake -------------------------------------------------------------------------
+
+func _protocol_fingerprint() -> String:
+	var parts: Array[String] = []
+	var cfg = get_script().get_rpc_config() if get_script().has_method("get_rpc_config") else {}
+	if cfg is Dictionary and not cfg.is_empty():
+		var names: Array = cfg.keys()
+		names.sort()
+		for n in names:
+			parts.append("%s:%s" % [n, JSON.stringify(cfg[n])])
+	else:
+		for m in get_script().get_script_method_list():
+			parts.append(m.name)
+		parts.sort()
+	return ",".join(parts).md5_text().substr(0, 12)
+
+
+func _listen_for_handshake() -> void:
+	var sm := multiplayer as SceneMultiplayer
+	if not sm.peer_packet.is_connected(_on_peer_packet):
+		sm.peer_packet.connect(_on_peer_packet)
+
+
+func _send_handshake(to_id: int) -> void:
+	(multiplayer as SceneMultiplayer).send_bytes((HANDSHAKE + protocol).to_utf8_buffer(), to_id)
+
+
+func _on_peer_packet(id: int, packet: PackedByteArray) -> void:
+	var text := packet.get_string_from_utf8()
+	if not text.begins_with(HANDSHAKE):
+		return
+	var theirs := text.trim_prefix(HANDSHAKE)
+	if role == Role.HOST:
+		if theirs == protocol:
+			_verified[id] = true
+		else:
+			_stale_peer(id)
+	elif role == Role.CLIENT:
+		_handshake_done = true
+		if theirs == protocol:
+			_send_hello()
+		else:
+			_refuse_version()
+
+
+func _refuse_version() -> void:
+	refused = true
+	refused_kind = "version"
+	status_text = "This page is from a different version of the game than the host. Reload the page. If that doesn't help, the host needs to export the web build again (see the README)."
+	if peer:
+		peer.close()
+	connection_lost.emit()
+
+
+func _stale_peer(id: int) -> void:
+	stale_page_at = Time.get_ticks_msec()
+	log_line("A device with a different game version tried to join")
+	lobby_changed.emit()
+	_pending_kicks[id] = Time.get_ticks_msec() + 1500
+
+
+# Host: true when the calling peer has shown a matching fingerprint.
+func _from_verified() -> bool:
+	return _verified.has(multiplayer.get_remote_sender_id())
+
+
+func stale_page_recently() -> bool:
+	return Time.get_ticks_msec() - stale_page_at < 30000
+
+
 # --- Host side -------------------------------------------------------------------------------
 
 func _on_peer_connected(id: int) -> void:
-	# A peer only joins the lobby once its hello arrives (and its join code is right).
+	# A peer only joins the lobby once its fingerprint matches and its hello arrives (with the right
+	# join code). A page from before the handshake never sends one and is let go after 10 s.
 	_pending_kicks[id] = Time.get_ticks_msec() + 10000
+	_send_handshake(id)
 
 
 func _on_peer_disconnected(id: int) -> void:
 	_pending_kicks.erase(id)
+	_verified.erase(id)
 	if remote_players.has(id):
 		log_line("%s left" % remote_players[id].name)
 	remote_players.erase(id)
@@ -370,6 +465,10 @@ func _kick_stragglers() -> void:
 		if now >= _pending_kicks[id]:
 			_pending_kicks.erase(id)
 			if not remote_players.has(id) and multiplayer.get_peers().has(id):
+				# Silent for 10 s without a fingerprint: a page from before the handshake existed.
+				if not _verified.has(id):
+					stale_page_at = Time.get_ticks_msec()
+					lobby_changed.emit()
 				peer.disconnect_peer(id)
 
 
@@ -408,6 +507,8 @@ func set_lobby_info(key: String, value) -> void:
 
 @rpc("any_peer", "reliable")
 func hello(client_token: String, client_name: String, code: String, team: int, character: String, ready: bool) -> void:
+	if not _from_verified():
+		return
 	if role != Role.HOST:
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -456,6 +557,8 @@ func leave() -> void:
 
 @rpc("any_peer", "reliable")
 func left_match() -> void:
+	if not _from_verified():
+		return
 	if role == Role.HOST:
 		match_seats.erase(peer_tokens.get(multiplayer.get_remote_sender_id(), ""))
 
@@ -467,6 +570,8 @@ func send_choice() -> void:
 
 @rpc("any_peer", "reliable")
 func submit_lobby(team: int, character: String, ready: bool, client_name: String) -> void:
+	if not _from_verified():
+		return
 	if role != Role.HOST:
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -499,6 +604,8 @@ func request_tags(on: bool) -> void:
 
 @rpc("any_peer", "reliable")
 func leader_map(dir: int) -> void:
+	if not _from_verified():
+		return
 	if role == Role.HOST and dedicated and multiplayer.get_remote_sender_id() == leader_id() and not lobby_info.get("in_match", false):
 		Game.cycle_map(signi(dir) if dir != 0 else 1)
 		_broadcast_lobby()
@@ -506,6 +613,8 @@ func leader_map(dir: int) -> void:
 
 @rpc("any_peer", "reliable")
 func leader_tags(on: bool) -> void:
+	if not _from_verified():
+		return
 	if role == Role.HOST and dedicated and multiplayer.get_remote_sender_id() == leader_id():
 		Game.name_tags = on
 		_broadcast_lobby()
@@ -518,6 +627,8 @@ func request_start() -> void:
 
 @rpc("any_peer", "reliable")
 func start_now() -> void:
+	if not _from_verified():
+		return
 	if role == Role.HOST and dedicated and multiplayer.get_remote_sender_id() == leader_id():
 		if lobby_info.get("in_match", false):
 			# After a race the leader takes everyone from the winter house back to the lobby.
@@ -534,6 +645,8 @@ func i_lead() -> bool:
 
 @rpc("any_peer", "unreliable")
 func ping_req(client_ms: int, last_rtt: int) -> void:
+	if not _from_verified():
+		return
 	if role != Role.HOST:
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -557,6 +670,13 @@ func _on_connected() -> void:
 	_clock_samples.clear()
 	_ping_t = 0.0
 	joined.emit()
+	# Show the host our fingerprint; hello follows once the host's fingerprint matches ours.
+	_connected_at = Time.get_ticks_msec()
+	_handshake_done = false
+	_send_handshake(1)
+
+
+func _send_hello() -> void:
 	hello.rpc_id(1, token, my_name, join_code, my_choice.team, my_choice.character, my_choice.ready)
 
 
@@ -590,6 +710,7 @@ func _on_server_disconnected() -> void:
 @rpc("authority", "reliable")
 func refused_join(reason: String) -> void:
 	refused = true
+	refused_kind = "code"
 	status_text = reason
 	connection_lost.emit()
 
@@ -699,6 +820,8 @@ func send_input(seq: int, move: Vector2, yaw: float, pitch: float, held: int, pr
 
 @rpc("any_peer", "unreliable_ordered")
 func client_input(seq: int, move: Vector2, yaw: float, pitch: float, held: int, pressed: int, view_ms: int) -> void:
+	if not _from_verified():
+		return
 	if role != Role.HOST:
 		return
 	var inp: PlayerInput = remote_inputs.get(multiplayer.get_remote_sender_id())

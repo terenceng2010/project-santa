@@ -205,6 +205,14 @@ func _bob() -> void:
 	Net.my_choice = {"team": 1, "character": "reindeer", "ready": false}
 	Net.join_code = CODE
 	var url := Net._arg("--bob-url", "ws://127.0.0.1:8913/ws")
+	# First pretend to be a page exported from other code: the host must turn it away clearly.
+	var real_protocol := Net.protocol
+	Net.protocol = "stale"
+	Net.join(url)
+	var told: bool = await _until(func(): return Net.refused and Net.refused_kind == "version", 10.0)
+	check(told, "a page from a different version is refused with a clear message")
+	await wait(0.5)
+	Net.protocol = real_protocol
 	Net.join(url)
 	var ok: bool = await _until(func(): return Net._connected_now() and Net.remote_players.has(multiplayer.get_unique_id()), 10.0)
 	check(ok, "Bob got in through the /ws pass-through")

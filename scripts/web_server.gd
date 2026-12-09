@@ -48,6 +48,22 @@ static func find_web_build() -> String:
 	return ""
 
 
+# True when the game runs from the project folder and its scripts are newer than the exported web
+# build, so browsers would get an old copy that can't talk to this version (export it again).
+static func build_older_than_code() -> bool:
+	var root := find_web_build()
+	if root == "" or not FileAccess.file_exists(root.path_join("index.pck")):
+		return false
+	var built := FileAccess.get_modified_time(root.path_join("index.pck"))
+	var dir := DirAccess.open(ProjectSettings.globalize_path("res://scripts"))
+	if dir == null:
+		return false
+	for f in dir.get_files():
+		if f.ends_with(".gd") and FileAccess.get_modified_time(dir.get_current_dir().path_join(f)) > built:
+			return true
+	return false
+
+
 func _process(_delta: float) -> void:
 	while _server.is_connection_available():
 		var conn := _server.take_connection()

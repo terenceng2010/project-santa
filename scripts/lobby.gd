@@ -12,6 +12,7 @@ var footer: Label
 var phones_label: Label
 var countdown_label: Label
 var countdown := -1.0
+var _web_build_stale := false
 var _t := 0.0
 var sub_label: Label
 var map_button: Button
@@ -22,6 +23,7 @@ func _ready() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	Game.menu_scene = "res://scenes/lobby.tscn"
 	Net.host()
+	_web_build_stale = WebServer.build_older_than_code()
 	_build_background()
 	_build_layout()
 	_refresh_pads()
@@ -374,6 +376,10 @@ func _update_phones() -> void:
 		lines.append("Phones join at  %s" % url)
 	if Net.public_url != "":
 		lines.append("Friends online join at  %s" % Net.public_url)
+	if _web_build_stale:
+		lines.append("The web build is older than the game code. Export it again (see README), or phones and browsers can't join.")
+	elif Net.stale_page_recently():
+		lines.append("A browser with an old copy of the game tried to join. Export the web build again (see README), then reload that page.")
 	var parts: Array[String] = []
 	for id in Net.remote_players:
 		var p: Dictionary = Net.remote_players[id]

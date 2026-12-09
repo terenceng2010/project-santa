@@ -40,6 +40,9 @@ func _ready() -> void:
 
 
 func _connect() -> void:
+	if Net.refused_kind == "version" and OS.has_feature("web"):
+		JavaScriptBridge.eval("location.reload()", true)
+		return
 	if code_edit and code_edit.text.strip_edges() != "":
 		Net.join_code = code_edit.text.strip_edges().to_upper()
 		Net.save_setting("code", Net.join_code)
@@ -308,8 +311,9 @@ func _refresh() -> void:
 	ready_button.text = "READY!  (tap to change)" if ready else "READY"
 	ready_button.modulate = Color(0.5, 1, 0.6) if ready else Color.WHITE
 	var connected := _connected()
-	retry.visible = not Net.is_client() and not Net.reconnecting() and not Net.refused
-	code_row.visible = Net.refused
+	retry.visible = not Net.is_client() and not Net.reconnecting() and (not Net.refused or Net.refused_kind == "version")
+	retry.text = "Reload page" if Net.refused_kind == "version" and OS.has_feature("web") else "Try again"
+	code_row.visible = Net.refused and Net.refused_kind == "code"
 	var info: Dictionary = Net.lobby_info
 	var my_entry: Dictionary = Net.remote_players.get(multiplayer.get_unique_id(), {}) if connected else {}
 	var leading: bool = connected and my_entry.get("leader", false) and not info.get("in_match", false)
