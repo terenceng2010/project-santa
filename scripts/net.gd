@@ -35,7 +35,7 @@ var lobby_info := {}
 # Host only: peer_id -> PlayerInput fed by that client's packets.
 var remote_inputs := {}
 # Client: my lobby choice and, during a match, my slot.
-var my_choice := {"team": 0, "character": "santa", "ready": false}
+var my_choice := {"team": 0, "character": "penguin", "ready": false}
 var my_name := ""
 var join_code := ""
 var my_slot := -1
@@ -555,7 +555,7 @@ func hello(client_token: String, client_name: String, code: String, team: int, c
 	var seat: Dictionary = match_seats.get(client_token, {})
 	if seat.is_empty():
 		_join_order += 1
-		remote_players[id] = {"name": nm if nm != "" else "Player %d" % _join_order, "team": remote_players.size() % 2, "character": "santa", "ready": false, "ping": -1, "order": _join_order}
+		remote_players[id] = {"name": nm if nm != "" else "Player %d" % _join_order, "team": remote_players.size() % 2, "character": "penguin", "ready": false, "ping": -1, "order": _join_order}
 		var inp := PlayerInput.new()
 		inp.kind = PlayerInput.Kind.NET
 		remote_inputs[id] = inp

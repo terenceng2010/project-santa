@@ -91,6 +91,31 @@ func interact_key_name() -> String:
 		_: return "X"
 
 
+# Camera view toggle (race: chase camera / first person). Purely local, so it reads this device
+# directly rather than going through the networked buttons.
+var _view_prev := false
+
+
+func view_toggled() -> bool:
+	var now := false
+	match kind:
+		Kind.KB_LEFT: now = _key(KEY_T)
+		Kind.KB_RIGHT: now = _key(KEY_P)
+		Kind.PAD: now = joy >= 0 and Input.is_joy_button_pressed(joy, JOY_BUTTON_DPAD_UP)
+		Kind.TOUCH: now = touch_held.get("view", false)
+	var edge := now and not _view_prev
+	_view_prev = now
+	return edge
+
+
+func view_key_name() -> String:
+	match kind:
+		Kind.KB_LEFT: return "T"
+		Kind.KB_RIGHT: return "P"
+		Kind.PAD: return "D-pad up"
+	return "VIEW"
+
+
 func _key(k: Key) -> bool:
 	return Input.is_physical_key_pressed(k)
 

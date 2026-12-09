@@ -76,6 +76,12 @@ func _run() -> void:
 	peng.input.forced["move"] = Vector2(0, 1)
 	await frames(30)
 	check(peng.frozen and peng.global_position.distance_to(start) < 0.2, "racers are held on the grid during the countdown")
+	var behind := peng.view_transform().origin.distance_to(peng.camera_transform().origin)
+	check(peng.chase_active() and behind > 2.0, "race starts in the chase camera (%.1f m behind the eye)" % behind)
+	check(peng.camera.unproject_position(peng.aim_point()).distance_to(peng.camera.get_viewport().get_visible_rect().size * 0.5) < 200.0, "crosshair lands near the middle of the screen")
+	peng.third_person = false
+	check(not peng.chase_active() and peng.view_transform() == peng.camera_transform(), "and switches to first person")
+	peng.third_person = true
 	check(track.surface_point(track.start_gate_sample, 0).distance_to(start) < 20.0, "grid is at the start gate")
 	await frames(int(RaceMode.COUNTDOWN * 60) - 50)
 	check(m.race.racing() and not peng.frozen, "GO after the countdown")

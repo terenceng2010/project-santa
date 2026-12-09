@@ -130,7 +130,10 @@ func _process(delta: float) -> void:
 
 	var prompt := ""
 	var key := player.input.interact_key_name()
-	if player.sleigh_partner:
+	var view_src: PlayerInput = game_match.client_input if Net.is_client() and game_match.client_input else player.input
+	if race and race.clock < 0.0:
+		prompt = "%s: switch between the chase camera and first person" % view_src.view_key_name()
+	elif player.sleigh_partner:
 		prompt = "%s: leave sleigh" % key
 	elif game_match.find_sleigh_partner(player) != null:
 		prompt = "%s: form the sleigh!" % key
@@ -206,13 +209,16 @@ func _draw() -> void:
 		return
 	if game_match.race and not game_match.match_over and not game_match.race.lounging():
 		_draw_race_bar()
-	if game_match.world.is_in_water(player.camera_transform().origin):
+	if game_match.world.is_in_water(player.view_transform().origin):
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.3, 0.55, 0.35))
 	if player.hurt_flash > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 0, 0, player.hurt_flash * 0.8))
 	if player.dead or player.is_driver:
 		return
 	var c := size * 0.5
+	# Chase camera: the crosshair sits where a shot from the player's eye would land.
+	if player.chase_active() and player.camera and not player.camera.is_position_behind(player.aim_point()):
+		c = player.camera.unproject_position(player.aim_point())
 	if player.scoped():
 		_draw_scope(c)
 		return

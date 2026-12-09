@@ -60,4 +60,4 @@ const CLASSES := {
 		"blurb": "Swims very fast (and dives), belly-slides on ice."},
 }
 
-const ORDER: Array[String] = ["santa", "reindeer", "elf", "snowman", "penguin"]
+const ORDER: Array[String] = ["penguin", "santa", "reindeer", "elf", "snowman"]

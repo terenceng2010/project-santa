@@ -54,7 +54,7 @@ func _buttons() -> Array:
 		["switch", "SWAP", Vector2(w - 520, h - 90), 52.0],
 		["interact", "USE", Vector2(w - 270, 120), 52.0],
 		["drop", "DROP", Vector2(w - 120, 120), 52.0],
-	]
+	] + ([["view", "VIEW", Vector2(w - 420, 120), 52.0]] if Game.is_race() else [])
 
 
 func _button_at(pos: Vector2) -> String:

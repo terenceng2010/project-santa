@@ -18,6 +18,15 @@ var input: PlayerInput
 var game_match: Node
 var world: Arena
 var camera: Camera3D
+# Race: a chase camera behind the player (toggle with T / P / D-pad up / VIEW). Local only.
+var third_person := false
+var _chase_dist := 0.0
+var _chase_layers := false
+var _lean: Node3D
+var _lean_n := Vector3.UP
+var _lean_roll := 0.0
+var _lean_prev_yaw := 0.0
+var _lean_prev_pos := Vector3.ZERO
 var hud: Control
 
 var hp := 100.0
@@ -97,6 +106,7 @@ func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_mat
 	input = p_input
 	game_match = p_match
 	world = p_world
+	third_person = Game.is_race()
 	stats = Characters.CLASSES[char_id]
 	hp = stats.hp
 	refill_ammo()
@@ -116,7 +126,11 @@ func setup(p_slot: int, p_team: int, p_char: String, p_input: PlayerInput, p_mat
 
 	var tc: Color = Game.TEAM_COLORS[team]
 	model = ModelBuilder.build(char_id, tc)
-	add_child(model)
+	# The body sits on a lean node that tips it with the ground and into turns (looks only).
+	_lean = Node3D.new()
+	_lean.name = "Lean"
+	add_child(_lean)
+	_lean.add_child(model)
 	name_tag = Label3D.new()
 	name_tag.text = label()
 	name_tag.visible = Game.name_tags
@@ -822,6 +836,52 @@ func _spread(fwd: Vector3, b: Basis, deg: float) -> Vector3:
 	return (fwd + b.x * randf_range(-a, a) + b.y * randf_range(-a, a)).normalized()
 
 
+const CHASE_BACK := 4.6
+const CHASE_UP := 0.7
+const CHASE_SIDE := 0.35
+
+
+func chase_active() -> bool:
+	return third_person and camera != null and not is_driver and not scoped()
+
+
+# Where this player's own camera is: the eye in first person, or the chase camera.
+func view_transform() -> Transform3D:
+	if not chase_active():
+		return camera_transform()
+	return _chase_xf
+
+
+var _chase_xf := Transform3D()
+
+
+# Behind and a little above, looking where the player looks (tilted down a touch), pulled in
+# wherever the road, walls, a tunnel or cave roof, or the winter house would get in the way.
+func _update_chase(delta: float) -> void:
+	var eye := camera_transform()
+	var b := Basis.from_euler(Vector3(pitch * 0.85 - 0.14, yaw, 0))
+	var offset := b * Vector3(CHASE_SIDE, CHASE_UP, CHASE_BACK)
+	var want := offset.length()
+	var dir := offset / want
+	var q := PhysicsRayQueryParameters3D.create(eye.origin, eye.origin + dir * (want + 0.35), 1, [get_rid()])
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	var free := want
+	if hit:
+		free = maxf(0.3, eye.origin.distance_to(hit.position) - 0.35)
+	# Snap in at once when something's in the way, ease back out when it clears.
+	_chase_dist = free if free < _chase_dist else move_toward(_chase_dist, free, delta * 6.0)
+	_chase_xf = Transform3D(b, eye.origin + dir * _chase_dist)
+
+
+# What the crosshair points at: where a shot from the eye would land.
+func aim_point() -> Vector3:
+	var eye := camera_transform()
+	var to := eye.origin - eye.basis.z * 150.0
+	var q := PhysicsRayQueryParameters3D.create(eye.origin, to, 3, [get_rid()])
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	return hit.position if hit else to
+
+
 func camera_transform() -> Transform3D:
 	if is_driver:
 		var b := Basis.from_euler(Vector3(pitch * 0.6 - 0.25, yaw, 0))
@@ -829,6 +889,40 @@ func camera_transform() -> Transform3D:
 		return Transform3D(b, pos)
 	var eye := _view_pos() + Vector3(0, eye_height(), 0)
 	return Transform3D(Basis.from_euler(Vector3(pitch, yaw, 0)), eye)
+
+
+# Downhill: the body tips to match the ground under it (so it banks round the bends and pitches
+# on the slopes) and leans into turns the faster it's going. Collision is untouched.
+func _update_lean(delta: float) -> void:
+	if _lean == null:
+		return
+	var yaw_rate := wrapf(yaw - _lean_prev_yaw, -PI, PI) / maxf(delta, 0.001)
+	var moved := global_position - _lean_prev_pos
+	_lean_prev_yaw = yaw
+	_lean_prev_pos = global_position
+	if not world or not world.downhill() or is_driver or is_passenger or dead:
+		_lean_n = Vector3.UP
+		_lean_roll = 0.0
+		_lean.transform = Transform3D.IDENTITY
+		return
+	var n := Vector3.UP
+	if not swimming:
+		var from := global_position + Vector3.UP * 0.5
+		var q := PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 1.4, 1, [get_rid()])
+		var hit := get_world_3d().direct_space_state.intersect_ray(q)
+		if hit:
+			n = hit.normal
+	_lean_n = _lean_n.slerp(n, 1.0 - exp(-delta * 10.0)).normalized()
+	var speed := Vector2(moved.x, moved.z).length() / maxf(delta, 0.001)
+	var want_roll := clampf(yaw_rate * minf(speed, 30.0) * 0.012, -0.5, 0.5)
+	_lean_roll = lerpf(_lean_roll, want_roll, 1.0 - exp(-delta * 6.0))
+	# The ground normal in the player's own (yaw-only) frame, tilt capped at 35 degrees.
+	var local_n := (global_basis.inverse() * _lean_n).normalized()
+	var ang := Vector3.UP.angle_to(local_n)
+	var tilt := Basis()
+	if ang > 0.01:
+		tilt = Basis(Vector3.UP.cross(local_n).normalized(), minf(ang, deg_to_rad(35.0)))
+	_lean.transform = Transform3D(tilt * Basis(Vector3.BACK, _lean_roll), Vector3.ZERO)
 
 
 func _process(delta: float) -> void:
@@ -842,8 +936,21 @@ func _process(delta: float) -> void:
 		model.rotation.x = -PI * 0.5 * _belly_t
 		model.position.y = stats.radius * _belly_t
 		model.position.z = stats.height * 0.45 * _belly_t
+	_update_lean(delta)
 	if camera:
-		camera.global_transform = camera_transform()
+		var src: PlayerInput = game_match.client_input if Net.is_client() and game_match.client_input else input
+		if src and src.view_toggled() and Game.is_race():
+			third_person = not third_person
+			_chase_dist = 0.0
+		var chase := chase_active()
+		if chase:
+			_update_chase(delta)
+		# In the chase view the body also goes on this player's own view layer, so their camera
+		# shows it while their name tag (body layer only) stays hidden from them.
+		if chase != _chase_layers and model:
+			_chase_layers = chase
+			ModelBuilder.set_layers(model, own_layer_bit() | (view_layer_bit() if chase else 0))
+		camera.global_transform = view_transform()
 		camera.fov = 80.0 / zoom_level
 		var mask := 0xFFFFF & ~ALL_VIEW_BITS
 		if not is_driver:
@@ -945,7 +1052,7 @@ func _update_view_model(delta: float) -> void:
 	if view_root == null:
 		return
 	var held := _held_id()
-	view_root.visible = held != "" and camera != null and not swimming and not scoped()
+	view_root.visible = held != "" and camera != null and not swimming and not scoped() and not chase_active()
 	if not view_root.visible:
 		return
 	for id in view_models:

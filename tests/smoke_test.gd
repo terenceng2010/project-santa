@@ -239,7 +239,7 @@ func _run() -> void:
 			lobby.inputs[i].forced[step] = false
 		await get_tree().process_frame
 		await get_tree().process_frame
-	check(lobby.slots[0].joined and lobby.slots[0].ready and lobby.slots[0].character == "reindeer", "lobby: P1 joins, changes character, readies")
+	check(lobby.slots[0].joined and lobby.slots[0].ready and lobby.slots[0].character == Characters.ORDER[1], "lobby: P1 joins, changes character, readies")
 	check(lobby.slots[0].team != lobby.slots[1].team and lobby.countdown > 0.0, "lobby: countdown starts with both teams ready")
 	lobby.set_process(false)
 
