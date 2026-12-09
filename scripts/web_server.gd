@@ -48,22 +48,6 @@ static func find_web_build() -> String:
 	return ""
 
 
-# True when the game runs from the project folder and its scripts are newer than the exported web
-# build, so browsers would get an old copy that can't talk to this version (export it again).
-static func build_older_than_code() -> bool:
-	var root := find_web_build()
-	if root == "" or not FileAccess.file_exists(root.path_join("index.pck")):
-		return false
-	var built := FileAccess.get_modified_time(root.path_join("index.pck"))
-	var dir := DirAccess.open(ProjectSettings.globalize_path("res://scripts"))
-	if dir == null:
-		return false
-	for f in dir.get_files():
-		if f.ends_with(".gd") and FileAccess.get_modified_time(dir.get_current_dir().path_join(f)) > built:
-			return true
-	return false
-
-
 func _process(_delta: float) -> void:
 	while _server.is_connection_available():
 		var conn := _server.take_connection()
@@ -150,19 +134,25 @@ func _respond(request_line: String) -> PackedByteArray:
 	if path == "/":
 		path = "/index.html"
 	if root_dir == "":
+		root_dir = find_web_build()
+	if root_dir == "":
 		return _status(503, "The web build hasn't been exported yet. See the README (Phones).")
 	if path.contains("..") or path.contains("\\"):
 		return _status(404, "Not found")
 	var file := root_dir.path_join(path.trim_prefix("/"))
 	var body: PackedByteArray
-	if _cache.has(file):
-		body = _cache[file]
-	elif FileAccess.file_exists(file):
-		body = FileAccess.get_file_as_bytes(file)
-		_cache[file] = body
-	else:
+	if not FileAccess.file_exists(file):
 		return _status(404, "Not found")
-	var head := "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" % [TYPES.get(file.get_extension(), "application/octet-stream"), body.size()]
+	# Re-read a file once it changes on disk, so a new export is served without restarting the game.
+	var mtime := FileAccess.get_modified_time(file)
+	var cached: Array = _cache.get(file, [])
+	if not cached.is_empty() and cached[0] == mtime:
+		body = cached[1]
+	else:
+		body = FileAccess.get_file_as_bytes(file)
+		_cache[file] = [mtime, body]
+	# Browsers must always ask again, so a reload picks up a fresh export.
+	var head := "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\nCache-Control: no-cache, no-store, must-revalidate\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\n\r\n" % [TYPES.get(file.get_extension(), "application/octet-stream"), body.size()]
 	var out := head.to_ascii_buffer()
 	out.append_array(body)
 	return out
