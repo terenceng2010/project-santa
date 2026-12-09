@@ -182,6 +182,18 @@ func _build_card(i: int) -> Dictionary:
 	header.add_theme_font_size_override("font_size", 20)
 	header.add_theme_color_override("font_color", Color(0.85, 0.9, 1))
 	v.add_child(header)
+	# Optional name: click the box and type. While it has focus, the lobby controls are paused.
+	var name_edit := LineEdit.new()
+	name_edit.placeholder_text = "Name (optional): click to type"
+	name_edit.max_length = Net.NAME_MAX
+	name_edit.text = Net.load_setting("local_name_%d" % i, "")
+	name_edit.add_theme_font_size_override("font_size", 18)
+	name_edit.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	name_edit.text_submitted.connect(func(_t): name_edit.release_focus())
+	name_edit.focus_exited.connect(func():
+		name_edit.text = Net.clean_name(name_edit.text)
+		Net.save_setting("local_name_%d" % i, name_edit.text))
+	v.add_child(name_edit)
 
 	var holder := SubViewportContainer.new()
 	holder.stretch = true
@@ -244,7 +256,7 @@ func _build_card(i: int) -> Dictionary:
 	status.add_theme_font_size_override("font_size", 18)
 	v.add_child(status)
 
-	return {"root": panel, "style": style, "header": header, "stage": stage, "info": info,
+	return {"root": panel, "style": style, "header": header, "name_edit": name_edit, "stage": stage, "info": info,
 		"name": name_label, "tagline": tagline, "team": team_label, "status": status, "model_key": "", "floor": floor_disc}
 
 
@@ -320,10 +332,12 @@ func _set_model(i: int, key: String) -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
+	var typing := get_viewport().gui_get_focus_owner() is LineEdit
 	for i in 4:
 		var inp: PlayerInput = inputs[i]
 		inp.poll()
-		_handle_input(i, inp)
+		if not typing:
+			_handle_input(i, inp)
 		_update_card(i)
 		var stage: Node3D = cards[i].stage
 		stage.rotation.y += delta * 0.8
@@ -432,7 +446,8 @@ func _start() -> void:
 		var s: Dictionary = slots[i]
 		Game.lobby_state[i] = {"joined": s.joined, "team": s.team, "character": s.character}
 		if s.joined:
-			configs.append({"slot": i, "team": s.team, "character": s.character, "joy": inputs[i].joy})
+			configs.append({"slot": i, "team": s.team, "character": s.character, "joy": inputs[i].joy,
+				"name": Net.clean_name(cards[i].name_edit.text)})
 	# Phones take the slots no local player is using, phone slots first so local devices keep theirs.
 	var used := {}
 	for c in configs:
@@ -485,6 +500,18 @@ func _refresh_map() -> void:
 
 func _open_debug() -> void:
 	get_tree().change_scene_to_file("res://scenes/menu.tscn")
+
+
+# Clicking anywhere outside a name box, or Escape, finishes typing.
+func _input(event: InputEvent) -> void:
+	var f := get_viewport().gui_get_focus_owner()
+	if not f is LineEdit:
+		return
+	if event is InputEventMouseButton and event.pressed and not f.get_global_rect().has_point(event.position):
+		f.release_focus()
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		f.release_focus()
+		get_viewport().set_input_as_handled()
 
 
 func _unhandled_input(event: InputEvent) -> void:
