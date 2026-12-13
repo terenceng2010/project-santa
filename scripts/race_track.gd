@@ -421,11 +421,12 @@ func is_on_ice(p: Vector3) -> bool:
 # Grip and specials under a player: drag while sliding / while running, boost pads, kicker lips.
 func surface(p: Vector3) -> Dictionary:
 	var i := sample_near(p)
-	var out := {"ice": false, "slide_drag": 0.12, "run_drag": 0.2, "boost": false, "lip": false, "dir": Vector3.FORWARD, "i": i}
+	var out := {"ice": false, "snow": false, "slide_drag": 0.12, "run_drag": 0.2, "boost": false, "lip": false, "dir": Vector3.FORWARD, "i": i}
 	if i < 0:
 		return out
 	var k := kind_at(i)
 	out.dir = Vector3(fwd[i].x, 0.0, fwd[i].z).normalized()
+	out.snow = k in ["snow", "bumps", "kicker", "gap"]
 	match k:
 		"ice", "flume":
 			out.ice = true
@@ -439,7 +440,7 @@ func surface(p: Vector3) -> Dictionary:
 			out.slide_drag = 0.16
 			out.run_drag = 0.25
 		"cobble":
-			# Stone setts: a bumpy belly slide, so the high street is a slower, steadier run in.
+			# Stone setts: grippy and slow, so the high street is a steadier run in on foot.
 			out.slide_drag = 0.4
 			out.run_drag = 0.26
 		"kicker":

@@ -90,6 +90,7 @@ func _run() -> void:
 	var deaths := {}
 	var t := 0
 	var last_section := {}
+	var peng_kinds := {}  # surface kind -> [frames on the floor, frames belly-down]
 	while t < 60 * 300 and not m.race.lounging():
 		for p in m.players:
 			_steer(p, track)
@@ -97,6 +98,14 @@ func _run() -> void:
 				deaths[p.slot] = deaths.get(p.slot, 0) + 1
 				var di := track.sample_near(p.global_position)
 				print("  death: %s at %s (%s, lat %.1f, dy %.1f)" % [m.race.racers[p.slot].name, RaceMode.time_text(m.race.clock), track.section_name(di), track.lateral(di, p.global_position), p.global_position.y - track.pos[di].y])
+			if p == peng and p.is_on_floor() and not p.dead and not p.swimming:
+				var ki := track.sample_near(p.global_position)
+				if ki >= 0:
+					var c: Array = peng_kinds.get(track.kind_at(ki), [0, 0])
+					peng_kinds[track.kind_at(ki)] = [c[0] + 1, c[1] + int(p.belly)]
+					var sname := track.section_name(ki)
+					var cs: Array = peng_kinds.get(sname, [0, 0])
+					peng_kinds[sname] = [cs[0] + 1, cs[1] + int(p.belly)]
 			var r: Dictionary = m.race.racers[p.slot]
 			var sn := track.section_name(r.progress)
 			if last_section.get(p.slot, "") != sn:
@@ -115,6 +124,15 @@ func _run() -> void:
 	check(m.race.racers[1].finish > 0.0, "reindeer bot finishes the run")
 	check(m.race.racers[0].fish > 0, "penguin picked up fish")
 	check(m.race.racers[0].finish < m.race.racers[1].finish or m.race.racers[1].finish < 0.0, "penguin beats the reindeer")
+	var ice: Array = peng_kinds.get("ice", [0, 0])
+	var cob: Array = peng_kinds.get("cobble", [0, 0])
+	check(ice[0] > 0 and ice[1] > ice[0] * 0.9, "penguin belly-slides the icy hairpins")
+	# A few frames of grace while it gets up as it rolls off the ice or snow onto the stone.
+	check(cob[0] > 0 and cob[1] < 20, "penguin stands up and runs on the High Street's stone (%d/%d frames belly-down)" % [cob[1], cob[0]])
+	var chute: Array = peng_kinds.get("The Chute", [0, 0])
+	check(chute[0] > 0 and chute[1] > chute[0] * 0.7, "penguin belly-slides down the snowy Chute (%d/%d)" % [chute[1], chute[0]])
+	var top: Array = peng_kinds.get("Summit start", [0, 0])
+	check(top[0] > 0 and top[1] < top[0] * 0.2, "penguin walks on the flat snow at the start (%d/%d)" % [top[1], top[0]])
 	check(m.race.lounging() and m.result_text.contains("FISH SCORE"), "results show both boards")
 	check(not m.players[0].frozen and not m.players[0].is_foe(m.players[1]), "winter house: free to walk about, no fighting")
 	check(track._board_order.text.contains("P1 Penguin") and track._board_fish.text.contains("FISH SCORE"), "the winter house board shows both leaderboards")
@@ -146,6 +164,7 @@ func _run() -> void:
 	m.queue_free()
 	await frames(2)
 	await _cave_run()
+	await _climb_run()
 	print("RACE TEST DONE, failures: %d" % failures)
 	get_tree().quit(1 if failures > 0 else 0)
 
@@ -191,5 +210,38 @@ func _cave_run() -> void:
 	check(not p.dead and t < 60 * 30, "penguin swims the cave and walks out up the slope at the ski jump, no jump needed")
 	check(deepest < -4.0, "it really went under the hairpins")
 	check(m.race.racers[0].fish > 0, "and picked up cave fish (%d)" % m.race.racers[0].fish)
+	m.queue_free()
+	await frames(2)
+
+
+# A penguin turned round on the snowy Chute walks back up it on its feet.
+func _climb_run() -> void:
+	Game.player_configs = [{"slot": 0, "team": 0, "character": "penguin", "joy": -1}]
+	m = load("res://scenes/match.tscn").instantiate()
+	get_tree().root.add_child(m)
+	await frames(3)
+	m.race.save_records = false
+	var track := m.world as RaceTrack
+	m.race.clock = 0.0
+	await frames(2)
+	var p: Player = m.players[0]
+	var i := track.sec_start[1] + 20
+	p.global_position = track.surface_point(i, 0.0) + Vector3.UP * 0.3
+	p.velocity = Vector3.ZERO
+	p.checkpoint_sample = track.sec_start[1]
+	m.race.racers[0].progress = i
+	var up := -track.fwd[i]
+	p.yaw = atan2(-up.x, -up.z)
+	p.input.forced["move"] = Vector2(0, 1)
+	p.input.forced["jump"] = false
+	var on_floor := 0
+	var down := 0
+	for t in 60 * 3:
+		await get_tree().physics_frame
+		if t > 30 and p.is_on_floor():
+			on_floor += 1
+			down += int(p.belly)
+	var climbed := track.sample_near(p.global_position) < i
+	check(on_floor > 60 and climbed and down == 0, "penguin walks back up the Chute on its feet (%d/%d frames belly-down)" % [down, on_floor])
 	m.queue_free()
 	await frames(2)
