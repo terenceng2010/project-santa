@@ -1204,7 +1204,7 @@ func leave_sleigh() -> void:
 # of a mixed array). decode_state turns it back into the readable layout net_apply_state uses.
 func net_state() -> PackedFloat32Array:
 	var flags := int(dead) | int(swimming) << 1 | int(belly) << 2 | int(gliding) << 3 | int(is_on_floor()) << 4 \
-		| int(is_driver) << 5 | int(is_passenger) << 6 | int(zooming) << 7
+		| int(is_driver) << 5 | int(is_passenger) << 6 | int(zooming) << 7 | int(frozen) << 8
 	var out := PackedFloat32Array([slot, global_position.x, global_position.y, global_position.z, yaw, pitch,
 		velocity.x, velocity.y, velocity.z, hp, flags, weapon_index, protection, respawn_timer, zoom_level,
 		hurt_flash, hit_marker, shot_count, melee_count, sleigh_partner.slot if sleigh_partner else -1,
@@ -1241,7 +1241,10 @@ func net_apply_state(st: Array, own: bool, by_slot: Dictionary, host_ms := 0) ->
 	net_target_yaw = st[2]
 	net_target_pitch = st[3]
 	var flags: int = st[6]
-	var predicting: bool = own and predicted and st.size() > 19 and not (flags & 1) and int(st[16]) < 0 \
+	# Held still (loading, countdown): don't run ahead of the host, or the player creeps forward
+	# and snaps back.
+	frozen = flags & 256 != 0
+	var predicting: bool = own and predicted and st.size() > 19 and not (flags & 1) and not frozen and int(st[16]) < 0 \
 		and sleigh_partner == null and not game_match.match_over
 	if not predicting:
 		velocity = st[4]

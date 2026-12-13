@@ -47,6 +47,20 @@ func _host() -> void:
 	check(m.race != null, "host: race map")
 	var remote: Player = m.by_slot[4]
 	var start := remote.global_position
+	# A stuck player (connected, never reports loaded) holds the start, but only until the timeout.
+	Net.peer_tokens[999999] = "stuck-token"
+	Net.remote_players[999999] = {"name": "Stuck", "team": 0, "character": "penguin", "ready": false, "ping": 0, "order": 99}
+	Net._loading_tokens["stuck-token"] = true
+	m.load_left = 3.0
+	await wait(2.0)
+	check(m.loading and m.load_wait == ["Stuck"], "host: waits for the stuck player (%s)" % [m.load_wait])
+	check(m.race.clock < -RaceMode.COUNTDOWN + 0.01, "host: race countdown hasn't started while loading")
+	check(remote.global_position.distance_to(start) < 0.5, "host: remote penguin held still while loading")
+	await wait(1.5)
+	check(not m.loading, "host: starts without the stuck player after the timeout")
+	Net.peer_tokens.erase(999999)
+	Net.remote_players.erase(999999)
+	start = remote.global_position
 	await wait(RaceMode.COUNTDOWN + 3.0)
 	check(remote.global_position.distance_to(start) > 3.0, "host: remote penguin races from the client's input")
 	await wait(2.0)
@@ -72,6 +86,12 @@ func _client() -> void:
 		_finish()
 		return
 	m.client_input.forced["move"] = Vector2(0, 1)
+	await wait(1.0)
+	check(m.loading and m.load_wait == ["Stuck"], "client: shows who it's waiting for (%s)" % [m.load_wait])
+	check("Stuck" in m.loading_text(), "client: loading text names the stuck player")
+	check(m.own_player.frozen and m.own_player.global_position.distance_to(m.world.spawn_for(m.own_player)[0]) < 0.5, "client: own penguin held still while others load")
+	await wait(2.0)
+	check(not m.loading, "client: loading over")
 	await wait(RaceMode.COUNTDOWN + 2.0)
 	check(m.race.racing() and m.race.clock > 0.5, "client: race clock from the host (%.1f)" % m.race.clock)
 	check(m.race.racers.size() == 2, "client: both racers known")

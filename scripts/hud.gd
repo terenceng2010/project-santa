@@ -103,9 +103,16 @@ func _process(delta: float) -> void:
 
 	var race: RaceMode = game_match.race
 	var mine: Dictionary = race.racers.get(player.slot, {}) if race else {}
-	center_label.add_theme_font_size_override("font_size", 110 if race and race.clock < 1.5 and not game_match.match_over else 28)
+	var counting: bool = (race.clock < 1.5) if race else (game_match.start_clock < 1.5)
+	center_label.add_theme_font_size_override("font_size", 110 if counting and not game_match.loading and not game_match.match_over else 28)
 	if game_match.match_over:
 		center_label.text = game_match.result_text
+	elif game_match.loading:
+		center_label.text = game_match.loading_text()
+	elif not race and game_match.start_clock < 0.0:
+		center_label.text = "%d" % ceili(-game_match.start_clock)
+	elif not race and game_match.start_clock < 1.5:
+		center_label.text = "GO!"
 	elif race and race.results_showing():
 		center_label.text = game_match.result_text
 	elif race and race.lounging():

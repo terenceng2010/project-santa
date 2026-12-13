@@ -39,6 +39,16 @@ var pending_cmds: Array = []
 var last_correction := 0.0
 # Dedicated server: how long the match has had nobody connected.
 var _empty_t := 0.0
+# Before anyone moves, every client finishes loading the map (or LOAD_TIMEOUT runs out), then the
+# 3-2-1. Race maps use the race's own countdown; the heist uses start_clock. Clients get all of
+# this in snapshots.
+const LOAD_TIMEOUT := 30.0
+const HEIST_COUNTDOWN := 3.0
+var loading := true
+# Names of players still loading, and seconds left before the host starts without them.
+var load_wait: Array = []
+var load_left := LOAD_TIMEOUT
+var start_clock := -HEIST_COUNTDOWN
 
 
 func _ready() -> void:
@@ -68,11 +78,15 @@ func _ready() -> void:
 		Sfx.listener_source = _listener_positions
 	for p in players:
 		by_slot[p.slot] = p
+		p.frozen = true
 		if race:
 			race.add_racer(p)
-			p.frozen = true
 	if not race:
 		_spawn_presents()
+		# Split-screen alone loads everyone at once and starts straight away, as before; the
+		# 3-2-1 is for matches with phones or online players.
+		if not configs.any(func(c): return c.has("peer")):
+			start_clock = 2.0
 	_spawn_bells()
 	_build_pause_menu()
 	_warm_up_effects()
@@ -81,6 +95,59 @@ func _ready() -> void:
 	Sfx.play("start")
 	if _has_mouse_player():
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if Net.is_client():
+		_report_loaded()
+
+
+# Client: tell the host once the map is built and a few frames have been drawn (the warm-up
+# shapes in front of the camera build their shaders on the first draw).
+func _report_loaded() -> void:
+	for i in 4:
+		await get_tree().process_frame
+		if not is_inside_tree():
+			return
+	Net.report_loaded()
+
+
+# Host: hold everyone still until all clients have loaded, or until LOAD_TIMEOUT.
+func _update_loading(delta: float) -> void:
+	load_wait = Net.loading_names()
+	load_left = maxf(0.0, load_left - delta)
+	if not load_wait.is_empty() and load_left > 0.0:
+		return
+	if not load_wait.is_empty():
+		Net.log_line("Starting without %s (still loading after %d s)" % [", ".join(load_wait), int(LOAD_TIMEOUT)])
+		announce("Starting without %s (still loading)" % ", ".join(load_wait))
+		Net.stop_waiting_for_load()
+	loading = false
+	load_wait = []
+	if not race and start_clock >= 0.0:
+		for p in players:
+			p.frozen = false
+
+
+# Heist only: a 3-2-1 after loading, everyone frozen until GO. Returns true while still counting.
+func _update_start_clock(delta: float) -> bool:
+	if start_clock >= 2.0:
+		return false
+	var was := start_clock
+	start_clock += delta
+	if start_clock < 0.0:
+		if ceili(was) != ceili(start_clock):
+			Sfx.play("hit", 1.5, -2.0)
+		return true
+	if was < 0.0:
+		for p in players:
+			p.frozen = false
+		Sfx.play("start")
+		announce("GO!")
+	return false
+
+
+func loading_text() -> String:
+	if load_wait.is_empty():
+		return "Loading..."
+	return "Waiting for players to load\n%s\nStarting anyway in %d" % [", ".join(load_wait), ceili(load_left)]
 
 
 
@@ -115,7 +182,9 @@ func race_tv_lines() -> Array[String]:
 	if match_over:
 		lines.append(result_text)
 		return lines
-	if race.clock < 0.0:
+	if loading:
+		lines.append("PENGUIN RUN  " + loading_text().replace("\n", "   "))
+	elif race.clock < 0.0:
 		lines.append("PENGUIN RUN starts in %d" % ceili(-race.clock))
 	else:
 		lines.append("PENGUIN RUN   %s" % RaceMode.time_text(race.clock))
@@ -257,6 +326,10 @@ func _update_tv_label() -> void:
 	var s := scores()
 	var t := maxi(0, int(ceil(time_left)))
 	var lines := ["RED %d     %d:%02d     %d BLUE" % [s[0], t / 60, t % 60, s[1]]]
+	if loading:
+		lines.append(loading_text().replace("\n", "   "))
+	elif start_clock < 0.0:
+		lines.append("Starting in %d" % ceili(-start_clock))
 	if match_over:
 		lines.append(result_text)
 	lines.append_array(tv_messages)
@@ -372,8 +445,9 @@ func build_snapshot() -> Array:
 		projs.append([pj.net_id, pj.global_position, pj.velocity, pj.weapon.color, float(pj.weapon.get("size", 0.15)), pj.weapon.get("shape", ""), float(pj.weapon.get("gravity", 0.0))])
 	# Index 8: the host's clock, so clients can play other players back on a steady timeline.
 	var snap := [time_left, match_over, result_text, ps, prs, projs, _net_events, bells.map(func(b): return b.active), Time.get_ticks_msec()]
-	# Race data rides at index 9.
+	# Race data rides at index 9, the loading wait and heist countdown at 10.
 	snap.append(race.net_state() if race else null)
+	snap.append([loading, load_wait, load_left, start_clock])
 	_net_events = []
 	return snap
 
@@ -414,6 +488,11 @@ func apply_snapshot(snap: Array) -> void:
 	_apply_projectiles(snap[5])
 	if race and snap.size() > 9 and snap[9] is Array:
 		race.net_apply(snap[9])
+	if snap.size() > 10 and snap[10] is Array:
+		loading = snap[10][0]
+		load_wait = snap[10][1]
+		load_left = snap[10][2]
+		start_clock = snap[10][3]
 	var bell_states: Array = snap[7]
 	for i in mini(bell_states.size(), bells.size()):
 		var b := bells[i]
@@ -573,6 +652,11 @@ func _physics_process(delta: float) -> void:
 		end_timer -= delta
 		if end_timer <= 0.0:
 			Game.back_to_menu()
+		return
+	if loading:
+		_update_loading(delta)
+		return
+	if not race and _update_start_clock(delta):
 		return
 	_update_bells(delta)
 	if race:
