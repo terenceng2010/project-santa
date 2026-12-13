@@ -940,9 +940,17 @@ func _update_lean(delta: float) -> void:
 		var from := global_position + Vector3.UP * 0.5
 		var q := PhysicsRayQueryParameters3D.create(from, from + Vector3.DOWN * 1.4, 1, [get_rid()])
 		var hit := get_world_3d().direct_space_state.intersect_ray(q)
-		if hit:
+		# A ray that starts inside a shape reports a zero normal; ignore anything that isn't a unit
+		# vector pointing upward, or it poisons the smoothed normal below.
+		if hit and hit.normal.is_normalized() and hit.normal.y > 0.05:
 			n = hit.normal
-	_lean_n = _lean_n.slerp(n, 1.0 - exp(-delta * 10.0)).normalized()
+	if not _lean_n.is_normalized():
+		_lean_n = Vector3.UP
+	# lerp + normalize rather than slerp: Vector3.slerp builds a rotation axis internally that can
+	# come out a hair off unit length, which the engine reports as "axis must be normalized".
+	_lean_n = _lean_n.lerp(n, 1.0 - exp(-delta * 10.0)).normalized()
+	if not _lean_n.is_normalized():
+		_lean_n = Vector3.UP
 	var speed := Vector2(moved.x, moved.z).length() / maxf(delta, 0.001)
 	var want_roll := clampf(yaw_rate * minf(speed, 30.0) * 0.012, -0.5, 0.5)
 	_lean_roll = lerpf(_lean_roll, want_roll, 1.0 - exp(-delta * 6.0))
@@ -950,8 +958,10 @@ func _update_lean(delta: float) -> void:
 	var local_n := (global_basis.inverse() * _lean_n).normalized()
 	var ang := Vector3.UP.angle_to(local_n)
 	var tilt := Basis()
-	if ang > 0.01:
-		tilt = Basis(Vector3.UP.cross(local_n).normalized(), minf(ang, deg_to_rad(35.0)))
+	var axis := Vector3.UP.cross(local_n)
+	# Near-zero axis (flat ground, or a normal pointing straight down) has no direction to tip in.
+	if ang > 0.01 and axis.length_squared() > 1e-6:
+		tilt = Basis(axis.normalized(), minf(ang, deg_to_rad(35.0)))
 	_lean.transform = Transform3D(tilt * Basis(Vector3.BACK, _lean_roll), Vector3.ZERO)
 
 
