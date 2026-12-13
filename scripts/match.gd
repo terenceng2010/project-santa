@@ -1082,14 +1082,26 @@ func _input(event: InputEvent) -> void:
 		_add_touch_controls()
 
 
+# After a race (winter house), Enter or the touch LOBBY button takes everyone back to the lobby.
+# Only the room leader can do it online; does nothing mid-race.
+func can_lead_back_to_lobby() -> bool:
+	return race != null and race.lounging() and (not Net.is_client() or Net.i_lead())
+
+
+func back_to_lobby_after_race() -> void:
+	if not can_lead_back_to_lobby():
+		return
+	if not Net.is_client():
+		Game.back_to_menu()
+	else:
+		Net.request_start()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		_toggle_pause()
-	elif event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ENTER, KEY_KP_ENTER] and race and race.lounging():
-		if not Net.is_client():
-			Game.back_to_menu()
-		elif Net.i_lead():
-			Net.request_start()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode in [KEY_ENTER, KEY_KP_ENTER]:
+		back_to_lobby_after_race()
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F3:
 		Net.show_stats = not Net.show_stats
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_TAB and not Net.is_client():

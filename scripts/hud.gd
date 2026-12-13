@@ -199,6 +199,9 @@ func _race_top() -> String:
 	var race: RaceMode = game_match.race
 	var r: Dictionary = race.racers.get(player.slot, {})
 	if race.lounging():
+		var touch: bool = game_match.client_input != null and game_match.client_input.kind == PlayerInput.Kind.TOUCH
+		if touch and game_match.can_lead_back_to_lobby():
+			return "Winter house\nBACK TO LOBBY button: take everyone back to the lobby"
 		if Net.i_lead():
 			return "Winter house\nEnter: take everyone back to the lobby"
 		if Net.is_client():

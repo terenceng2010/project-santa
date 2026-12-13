@@ -169,6 +169,7 @@ Friends open a link in a desktop browser (a phone works too and gets the touch c
 - `tests/crowd_test.tscn`: a 16-player match, well past the old 8-slot limit.
 - `tests/race_test.tscn`: builds the race track, checks its shape, and lets bots race it end to end (run with `--fixed-fps 60` so it runs faster than real time). `tests/net_race_test.tscn`: two-process check that a client gets the race (`-- host --ws-port 8912`, then `-- client --ws-port 8912`). `tests/race_shot.tscn`: renders screenshots along the track. `tests/race_perf.tscn`: frame times over the start of a race.
 - `tests/smoke_test.tscn`: headless rules test. `tests/screenshot.tscn`: renders 4-player screenshots. `tests/perf_test.tscn`: frame-time check while firing.
+- `tests/lobby_button_test.tscn`: the touch BACK TO LOBBY button after a race (hidden mid-race, a tap takes everyone back). Pass `-- out.png` without `--headless` to save a screenshot.
 
 ```
 C:\software\Godot_v4.7.2-stable_win64_console.exe --headless --path . res://tests/smoke_test.tscn

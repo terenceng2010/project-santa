@@ -39,7 +39,7 @@ func _process(_delta: float) -> void:
 		queue_redraw()
 	var me := _me()
 	var pk := (me.picker_index if me.picker_open else -1) if me else -2
-	if pk != _drawn_picker or (me and _class_button_shown() != _drawn_class):
+	if pk != _drawn_picker or (me and _class_button_shown() != _drawn_class) or _lobby_button_shown() != _drawn_lobby:
 		_drawn_picker = pk
 		queue_redraw()
 
@@ -65,6 +65,19 @@ func _picker_buttons() -> Array:
 	for i in n:
 		out.append([i, Characters.CLASSES[Characters.ORDER[i]].name, Vector2(size.x * 0.5 + (i - (n - 1) * 0.5) * gap, size.y * 0.42), minf(70.0, gap * 0.45)])
 	return out
+
+
+# LOBBY: a wide button at the bottom middle, only for the room leader once the race is over.
+const LOBBY_SIZE := Vector2(300, 84)
+var _drawn_lobby := false
+
+
+func _lobby_button_shown() -> bool:
+	return game_match != null and game_match.has_method("can_lead_back_to_lobby") and game_match.can_lead_back_to_lobby()
+
+
+func _lobby_rect() -> Rect2:
+	return Rect2(Vector2(size.x * 0.5 - LOBBY_SIZE.x * 0.5, size.y - LOBBY_SIZE.y - 24), LOBBY_SIZE)
 
 
 func _fit() -> void:
@@ -108,6 +121,10 @@ func _input(event: InputEvent) -> void:
 					queue_redraw()
 					get_viewport().set_input_as_handled()
 					return
+		if event.pressed and _lobby_button_shown() and _lobby_rect().grow(12).has_point(pos):
+			get_viewport().set_input_as_handled()
+			game_match.back_to_lobby_after_race()
+			return
 		if event.pressed:
 			var b := _button_at(pos)
 			if b == "zoom":
@@ -152,6 +169,14 @@ func _input(event: InputEvent) -> void:
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	_drawn_class = _class_button_shown()
+	_drawn_lobby = _lobby_button_shown()
+	if _drawn_lobby:
+		var r := _lobby_rect()
+		draw_rect(r, Color(1, 0.85, 0.3, 0.9))
+		draw_rect(r, Color(0, 0, 0, 0.8), false, 3.0)
+		var label := "BACK TO LOBBY"
+		var lw := font.get_string_size(label, HORIZONTAL_ALIGNMENT_CENTER, -1, 28).x
+		draw_string(font, r.get_center() + Vector2(-lw * 0.5, 10), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 28, Color(0, 0, 0, 0.95))
 	var me := _me()
 	if me and me.picker_open:
 		for pb in _picker_buttons():
