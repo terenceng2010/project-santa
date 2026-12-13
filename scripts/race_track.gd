@@ -439,7 +439,7 @@ func surface(p: Vector3) -> Dictionary:
 			out.slide_drag = 0.16
 			out.run_drag = 0.25
 		"cobble":
-			# Stone setts: a bumpy belly slide, so the high street is a slower, steadier run in.
+			# Stone setts: grippy and slow, so the high street is a steadier run in on foot.
 			out.slide_drag = 0.4
 			out.run_drag = 0.26
 		"kicker":

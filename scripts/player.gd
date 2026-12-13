@@ -523,7 +523,8 @@ func _move(delta: float) -> void:
 
 
 # Downhill maps: momentum physics. Slopes speed you up, each surface has its own grip, you steer
-# where you look, and penguins toboggan on their bellies everywhere. Movement only: sounds go
+# where you look, and penguins toboggan on their bellies on ice and stand up to run everywhere
+# else (snow, the river banks, the High Street's stone). Movement only: sounds go
 # through _sfx and falling off the mountain is handled by the caller.
 const DOWNHILL_MAX := {"slide": 32.0, "run": 24.0}
 
@@ -536,7 +537,7 @@ func _move_downhill(delta: float, mv: Vector2, dir: Vector3, speed: float) -> vo
 	var hs := hv.length()
 	var was_belly := belly
 	if on_floor:
-		belly = penguin and (hs > 3.0 or surf.ice)
+		belly = penguin and surf.ice
 	elif not penguin:
 		belly = false
 	if belly and not was_belly:

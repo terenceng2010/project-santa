@@ -90,6 +90,7 @@ func _run() -> void:
 	var deaths := {}
 	var t := 0
 	var last_section := {}
+	var peng_kinds := {}  # surface kind -> [frames on the floor, frames belly-down]
 	while t < 60 * 300 and not m.race.lounging():
 		for p in m.players:
 			_steer(p, track)
@@ -97,6 +98,11 @@ func _run() -> void:
 				deaths[p.slot] = deaths.get(p.slot, 0) + 1
 				var di := track.sample_near(p.global_position)
 				print("  death: %s at %s (%s, lat %.1f, dy %.1f)" % [m.race.racers[p.slot].name, RaceMode.time_text(m.race.clock), track.section_name(di), track.lateral(di, p.global_position), p.global_position.y - track.pos[di].y])
+			if p == peng and p.is_on_floor() and not p.dead and not p.swimming:
+				var ki := track.sample_near(p.global_position)
+				if ki >= 0:
+					var c: Array = peng_kinds.get(track.kind_at(ki), [0, 0])
+					peng_kinds[track.kind_at(ki)] = [c[0] + 1, c[1] + int(p.belly)]
 			var r: Dictionary = m.race.racers[p.slot]
 			var sn := track.section_name(r.progress)
 			if last_section.get(p.slot, "") != sn:
@@ -115,6 +121,10 @@ func _run() -> void:
 	check(m.race.racers[1].finish > 0.0, "reindeer bot finishes the run")
 	check(m.race.racers[0].fish > 0, "penguin picked up fish")
 	check(m.race.racers[0].finish < m.race.racers[1].finish or m.race.racers[1].finish < 0.0, "penguin beats the reindeer")
+	var ice: Array = peng_kinds.get("ice", [0, 0])
+	var cob: Array = peng_kinds.get("cobble", [0, 0])
+	check(ice[0] > 0 and ice[1] > ice[0] * 0.9, "penguin belly-slides the icy hairpins")
+	check(cob[0] > 0 and cob[1] == 0, "penguin stands up and runs on the High Street's stone")
 	check(m.race.lounging() and m.result_text.contains("FISH SCORE"), "results show both boards")
 	check(not m.players[0].frozen and not m.players[0].is_foe(m.players[1]), "winter house: free to walk about, no fighting")
 	check(track._board_order.text.contains("P1 Penguin") and track._board_fish.text.contains("FISH SCORE"), "the winter house board shows both leaderboards")
