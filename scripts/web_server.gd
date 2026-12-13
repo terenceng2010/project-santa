@@ -63,7 +63,8 @@ func _service(c: Dictionary, delta: float) -> void:
 		_pipe(c)
 		return
 	c.t += delta
-	if conn.get_status() != StreamPeerTCP.STATUS_CONNECTED or c.t > 60.0:
+	# 60 s to send a request; a slow link gets 10 minutes to download the page.
+	if conn.get_status() != StreamPeerTCP.STATUS_CONNECTED or c.t > (60.0 if c.out.is_empty() else 600.0):
 		_clients.erase(c)
 		return
 	if c.out.is_empty():
@@ -80,7 +81,7 @@ func _service(c: Dictionary, delta: float) -> void:
 				c.up = up
 				c.pending = c.buf.duplicate()
 				return
-			c.out = _respond(text.get_slice("\r\n", 0))
+			c.out = _respond(text.get_slice("\r\n", 0), text.to_lower().contains("gzip"))
 			c.sent = 0
 		return
 	var end := mini(c.sent + CHUNK, c.out.size())
@@ -126,7 +127,7 @@ func _pipe(c: Dictionary) -> void:
 			conn.put_data(got2[1])
 
 
-func _respond(request_line: String) -> PackedByteArray:
+func _respond(request_line: String, gzip_ok := false) -> PackedByteArray:
 	var parts := request_line.split(" ")
 	if parts.size() < 2 or parts[0] != "GET":
 		return _status(405, "Method not allowed")
@@ -143,6 +144,13 @@ func _respond(request_line: String) -> PackedByteArray:
 	var body: PackedByteArray
 	if not FileAccess.file_exists(file):
 		return _status(404, "Not found")
+	var mime: String = TYPES.get(file.get_extension(), "application/octet-stream")
+	# A precompressed copy next to the file (the Fly.io image makes index.wasm.gz and friends)
+	# goes to browsers that accept gzip: the .wasm drops from about 40 MB to about 10 MB.
+	var encoding := ""
+	if gzip_ok and FileAccess.file_exists(file + ".gz"):
+		file += ".gz"
+		encoding = "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"
 	# Re-read a file once it changes on disk, so a new export is served without restarting the game.
 	var mtime := FileAccess.get_modified_time(file)
 	var cached: Array = _cache.get(file, [])
@@ -152,7 +160,7 @@ func _respond(request_line: String) -> PackedByteArray:
 		body = FileAccess.get_file_as_bytes(file)
 		_cache[file] = [mtime, body]
 	# Browsers must always ask again, so a reload picks up a fresh export.
-	var head := "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\nCache-Control: no-cache, no-store, must-revalidate\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\n\r\n" % [TYPES.get(file.get_extension(), "application/octet-stream"), body.size()]
+	var head := "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n%sCache-Control: no-cache, no-store, must-revalidate\r\nPragma: no-cache\r\nExpires: 0\r\nConnection: close\r\n\r\n" % [mime, body.size(), encoding]
 	var out := head.to_ascii_buffer()
 	out.append_array(body)
 	return out

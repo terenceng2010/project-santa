@@ -133,6 +133,12 @@ Friends open a link in a desktop browser (a phone works too and gets the touch c
 3. For a fixed address on your own domain, use a named tunnel with `deploy/cloudflared/config.yml`.
 4. To run a dedicated server at home with no TV (for example on another PC), start Godot with `--headless --path . -- --server --code ABCD` and point the tunnel at it the same way.
 
+**Option 3: Fly.io (always on, no VPS to look after)**
+`Dockerfile` and `fly.toml` build the web page and the server pack with headless Godot on Fly's builders and run the dedicated server in London (`lhr`). Fly gives the app HTTPS at `https://project-santa.fly.dev`; the game's own web server serves the page (gzipped) and passes `/ws` through, so nothing else is needed.
+1. Once: install `flyctl`, `fly auth login`, then `fly apps create project-santa --org <your-org>` (if the name is taken, pick another and change `app` and `SANTA_PUBLIC_URL` in `fly.toml`). Optional join code: `fly secrets set SANTA_JOIN_CODE=ABCD`.
+2. Every time you want to publish the game: `fly deploy` from the project folder (it builds from the committed files in that folder, no local Godot export needed).
+3. Logs: `fly logs`. The machine stops when nobody is connected and starts again when someone opens the page (a few seconds). Keep it to one machine (`fly scale count 1`): a match lives in one process.
+
 **Room flow on a dedicated server.** Each friend types a name (and the join code if the link didn't carry it). The first person in runs the room (marked with a *): they pick the map, switch name tags, and press START when everyone's set. The match never starts by itself (the heist still needs someone on each team). Everyone else sees who they're waiting for. Anyone who arrives mid-match waits in the lobby for the next one. If everyone leaves, the server goes back to the lobby after 30 seconds. A friend who drops mid-match gets their player back when they reconnect.
 
 **Server command-line options** (after `--`): `--server`, `--code ABCD`, `--bind 127.0.0.1`, `--ws-port 8910`, `--http-port 8080` (0 = off), `--web-root <folder>`, `--public-url <link>`, `--no-lag-comp`. The code and link can also come from the `SANTA_JOIN_CODE` and `SANTA_PUBLIC_URL` environment variables. Clients: `--client wss://game.example.com/ws`, `--name`, `--join-code`, `--fake-lag 150`.

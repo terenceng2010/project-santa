@@ -1,0 +1,28 @@
+# Fly.io config for the dedicated game server (see the README's Online section).
+# Deploy from the project folder with: fly deploy
+app = "project-santa"
+primary_region = "lhr"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  # SANTA_JOIN_CODE (optional) is set with: fly secrets set SANTA_JOIN_CODE=ABCD
+  SANTA_PUBLIC_URL = "https://project-santa.fly.dev"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The whole match lives in one process, so keep exactly one machine.
+  # It stops when nobody is connected and starts again when someone opens the page.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 200
+    hard_limit = 250
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
