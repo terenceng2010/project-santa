@@ -252,6 +252,9 @@ func _process(delta: float) -> void:
 		if multiplayer.get_peers().size() > 0:
 			ping.rpc()
 		_kick_stragglers()
+		# Hand the room on if the leader's page stopped answering.
+		if dedicated and remote_players.has(leader_id()) and not remote_players[leader_id()].get("leader", false):
+			_broadcast_lobby()
 	if role == Role.CLIENT and _connected_now():
 		# A long frame means the page was frozen (screen locked); give queued packets a moment to land.
 		if delta > 1.0:
@@ -483,6 +486,7 @@ func _on_peer_disconnected(id: int) -> void:
 		remote_inputs[id].net_clear()
 		remote_inputs.erase(id)
 	peer_tokens.erase(id)
+	_last_ping_req.erase(id)
 	_broadcast_lobby()
 
 
@@ -513,16 +517,33 @@ func _broadcast_lobby() -> void:
 
 
 # On a dedicated server the earliest arrival still here runs the room (can start without stragglers).
+# A leader whose page stops answering (a background or frozen tab: no ping for 4 s, or a ping over
+# 500 ms) hands the room to the earliest responsive player, who keeps it from then on.
+var _leader := 0
+var _last_ping_req := {}
+
+
+func _responsive(id: int) -> bool:
+	var now := Time.get_ticks_msec()
+	return now - int(_last_ping_req.get(id, now)) < 4000 and int(remote_players[id].get("ping", -1)) < 500
+
+
 func leader_id() -> int:
 	if not dedicated:
 		return 0
+	if remote_players.has(_leader) and _responsive(_leader):
+		return _leader
 	var best := 0
 	var best_order := 1 << 30
-	for id in remote_players:
-		var o: int = remote_players[id].get("order", 0)
-		if o < best_order:
-			best_order = o
-			best = id
+	for pass_ in 2:
+		for id in remote_players:
+			var o: int = remote_players[id].get("order", 0)
+			if o < best_order and (pass_ == 1 or _responsive(id)):
+				best_order = o
+				best = id
+		if best != 0:
+			break
+	_leader = best
 	return best
 
 
@@ -678,6 +699,7 @@ func ping_req(client_ms: int, last_rtt: int) -> void:
 	if role != Role.HOST:
 		return
 	var id := multiplayer.get_remote_sender_id()
+	_last_ping_req[id] = Time.get_ticks_msec()
 	if remote_players.has(id) and last_rtt >= 0:
 		var old: int = remote_players[id].get("ping", -1)
 		remote_players[id].ping = last_rtt
