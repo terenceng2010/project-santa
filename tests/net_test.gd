@@ -110,6 +110,12 @@ func _client() -> void:
 	await wait(0.5)
 	var me: Player = m.own_player
 	check(me != null and me.slot == 4, "client controls its assigned player")
+	check(me.frozen and (m.loading or m.start_clock < 0.0), "client held still until loading and the 3-2-1 are over")
+	t = 0.0
+	while (m.loading or m.start_clock < 0.0) and t < 10.0:
+		await wait(0.1)
+		t += 0.1
+	check(not me.frozen, "client free to move after GO")
 	var start := me.global_position
 	m.client_input.forced["move"] = Vector2(0, 1)
 	await wait(2.0)

@@ -68,6 +68,9 @@ func _server() -> void:
 		return _finish()
 	check(not Game.name_tags and Net.match_configs.all(func(c): return c.get("tags", true) == false), "name tags setting went out with the match")
 	var m := _match()
+	var go: bool = await _until(func(): return not m.loading and m.start_clock >= 0.0, 40.0)
+	check(go, "server waited for both to load, then counted down")
+	check(Net.loading_names().is_empty(), "both clients reported loaded")
 	await wait(1.0)
 	var a: Player
 	var b: Player
@@ -145,6 +148,7 @@ func _alice() -> void:
 		return _finish()
 	var m := _match()
 	var me: Player = m.own_player
+	await _until(func(): return not m.loading and m.start_clock >= 0.0, 40.0)
 	await _until(func(): return me.global_position.distance_to(A_SPOT) < 1.0, 10.0)
 	await wait(1.0)
 	check(me._pred_active, "Alice's own player is predicted")

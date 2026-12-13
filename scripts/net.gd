@@ -83,6 +83,9 @@ var peer_tokens := {}
 var match_seats := {}
 var match_configs: Array = []
 var _join_order := 0
+# Host: tokens of clients in the match that haven't finished loading it yet. Nobody moves until
+# this is empty (or the match's load timeout passes), so a slow phone doesn't start behind.
+var _loading_tokens := {}
 var _pending_kicks := {}
 # Client: round trip and the offset that turns local msec into host msec.
 var rtt_ms := -1.0
@@ -858,9 +861,11 @@ func lobby_state(players: Dictionary, info: Dictionary) -> void:
 func start_remote_match(configs: Array) -> void:
 	match_configs = configs.duplicate(true)
 	match_seats.clear()
+	_loading_tokens.clear()
 	for c in configs:
 		if c.has("peer") and peer_tokens.has(c.peer):
 			match_seats[peer_tokens[c.peer]] = {"slot": c.slot, "info": remote_players[c.peer].duplicate(), "input": remote_inputs[c.peer]}
+			_loading_tokens[peer_tokens[c.peer]] = true
 	for c in configs:
 		if c.has("peer"):
 			begin_match.rpc_id(c.peer, configs, c.slot)
@@ -884,6 +889,7 @@ func begin_match(configs: Array, slot: int) -> void:
 
 func end_remote_match() -> void:
 	match_seats.clear()
+	_loading_tokens.clear()
 	match_configs = []
 	if role == Role.HOST and multiplayer.get_peers().size() > 0:
 		match_finished.rpc()
@@ -892,6 +898,39 @@ func end_remote_match() -> void:
 	lobby_info.in_match = false
 	_broadcast_lobby()
 	log_line("Match over, back to the lobby")
+
+
+# Host: names of connected players still loading the match. Someone who dropped out while loading
+# isn't waited for; if they come back they load again and report in like everyone else.
+func loading_names() -> Array:
+	var out := []
+	for t in _loading_tokens:
+		var id := _id_for_token(t)
+		if id != 0:
+			out.append(remote_players[id].name)
+	return out
+
+
+# Host: stop waiting for anyone (the load timeout ran out).
+func stop_waiting_for_load() -> void:
+	_loading_tokens.clear()
+
+
+# Client: the match scene is built and drawn; tell the host we're ready for the countdown.
+func report_loaded() -> void:
+	if role == Role.CLIENT and _connected_now():
+		match_loaded.rpc_id(1)
+
+
+@rpc("any_peer", "reliable")
+func match_loaded() -> void:
+	if not _from_verified():
+		return
+	if role != Role.HOST:
+		return
+	var id := multiplayer.get_remote_sender_id()
+	if _loading_tokens.erase(peer_tokens.get(id, "")) and remote_players.has(id):
+		log_line("%s finished loading" % remote_players[id].name)
 
 
 @rpc("authority", "reliable")
