@@ -956,6 +956,24 @@ func client_input(seq: int, move: Vector2, yaw: float, pitch: float, held: int, 
 		inp.net_push(seq, move, yaw, pitch, held, pressed, view_ms)
 
 
+# Client: ask the host to change my class (heist). The host checks it's allowed.
+func request_class(id: String) -> void:
+	if role == Role.CLIENT and _connected_now():
+		_send(&"class_request", [id])
+
+
+@rpc("any_peer", "reliable")
+func class_request(id: String) -> void:
+	if not _from_verified():
+		return
+	if role != Role.HOST:
+		return
+	var inp: PlayerInput = remote_inputs.get(multiplayer.get_remote_sender_id())
+	var m := get_tree().get_first_node_in_group("match")
+	if inp and m:
+		m.remote_class_request(inp, id)
+
+
 @rpc("authority", "unreliable_ordered")
 func snapshot(data: Array) -> void:
 	_last_packet = Time.get_ticks_msec() / 1000.0
