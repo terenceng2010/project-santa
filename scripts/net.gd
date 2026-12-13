@@ -252,9 +252,13 @@ func _process(delta: float) -> void:
 		if multiplayer.get_peers().size() > 0:
 			ping.rpc()
 		_kick_stragglers()
-		# Hand the room on if the leader's page stopped answering.
-		if dedicated and remote_players.has(leader_id()) and not remote_players[leader_id()].get("leader", false):
-			_broadcast_lobby()
+		# Hand the room on once the leader's grace runs out.
+		if dedicated:
+			var lead := leader_id()
+			for id in remote_players:
+				if bool(remote_players[id].get("leader", false)) != (id == lead):
+					_broadcast_lobby()
+					break
 	if role == Role.CLIENT and _connected_now():
 		# A long frame means the page was frozen (screen locked); give queued packets a moment to land.
 		if delta > 1.0:
@@ -481,6 +485,8 @@ func _on_peer_disconnected(id: int) -> void:
 	_verified.erase(id)
 	if remote_players.has(id):
 		log_line("%s left" % remote_players[id].name)
+		if peer_tokens.has(id):
+			_token_order[peer_tokens[id]] = [remote_players[id].get("order", 0), Time.get_ticks_msec(), remote_players[id].name]
 	remote_players.erase(id)
 	if remote_inputs.has(id):
 		remote_inputs[id].net_clear()
@@ -517,22 +523,43 @@ func _broadcast_lobby() -> void:
 
 
 # On a dedicated server the earliest arrival still here runs the room (can start without stragglers).
-# A leader whose page stops answering (a background or frozen tab: no ping for 4 s, or a ping over
-# 500 ms) hands the room to the earliest responsive player, who keeps it from then on.
-var _leader := 0
+# The leader is remembered by browser token. A leader who drops, or whose page stops answering
+# (no ping for 3 s or a ping over 500 ms, as a background or frozen tab does), keeps the role for
+# LEADER_GRACE_MS; back within that, nothing changes. After it the earliest arrival who is still
+# answering takes over and keeps it.
+const LEADER_GRACE_MS := 10000
+var _leader_token := ""
+var _leader_bad_since := -1
 var _last_ping_req := {}
+# token -> [join order, msec it left, name]: a player back within the grace keeps their place in the queue.
+var _token_order := {}
 
 
 func _responsive(id: int) -> bool:
 	var now := Time.get_ticks_msec()
-	return now - int(_last_ping_req.get(id, now)) < 4000 and int(remote_players[id].get("ping", -1)) < 500
+	return now - int(_last_ping_req.get(id, now)) < 3000 and int(remote_players[id].get("ping", -1)) < 500
+
+
+func _id_for_token(t: String) -> int:
+	for id in peer_tokens:
+		if peer_tokens[id] == t and remote_players.has(id):
+			return id
+	return 0
 
 
 func leader_id() -> int:
 	if not dedicated:
 		return 0
-	if remote_players.has(_leader) and _responsive(_leader):
-		return _leader
+	var now := Time.get_ticks_msec()
+	if _leader_token != "":
+		var cur := _id_for_token(_leader_token)
+		if cur != 0 and _responsive(cur):
+			_leader_bad_since = -1
+			return cur
+		if _leader_bad_since < 0:
+			_leader_bad_since = now
+		if now - _leader_bad_since < LEADER_GRACE_MS:
+			return cur
 	var best := 0
 	var best_order := 1 << 30
 	for pass_ in 2:
@@ -543,7 +570,9 @@ func leader_id() -> int:
 				best = id
 		if best != 0:
 			break
-	_leader = best
+	if best != 0:
+		_leader_token = peer_tokens.get(best, "")
+		_leader_bad_since = -1
 	return best
 
 
@@ -576,7 +605,14 @@ func hello(client_token: String, client_name: String, code: String, team: int, c
 	var seat: Dictionary = match_seats.get(client_token, {})
 	if seat.is_empty():
 		_join_order += 1
-		remote_players[id] = {"name": nm if nm != "" else "Player %d" % _join_order, "team": remote_players.size() % 2, "character": "penguin", "ready": false, "ping": -1, "order": _join_order}
+		var order := _join_order
+		var fallback := "Player %d" % _join_order
+		var back: Array = _token_order.get(client_token, [])
+		if not back.is_empty() and Time.get_ticks_msec() - int(back[1]) < LEADER_GRACE_MS:
+			order = back[0]
+			fallback = back[2]
+		_token_order.erase(client_token)
+		remote_players[id] = {"name": nm if nm != "" else fallback, "team": remote_players.size() % 2, "character": "penguin", "ready": false, "ping": -1, "order": order}
 		var inp := PlayerInput.new()
 		inp.kind = PlayerInput.Kind.NET
 		remote_inputs[id] = inp
