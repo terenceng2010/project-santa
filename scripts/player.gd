@@ -523,10 +523,15 @@ func _move(delta: float) -> void:
 
 
 # Downhill maps: momentum physics. Slopes speed you up, each surface has its own grip, you steer
-# where you look, and penguins toboggan on their bellies on ice and stand up to run everywhere
-# else (snow, the river banks, the High Street's stone). Movement only: sounds go
+# where you look, and penguins toboggan on their bellies on ice and down snowy slopes, and stand
+# up to walk on flat snow, uphill, on the river banks and on the High Street's stone. Movement only: sounds go
 # through _sfx and falling off the mountain is handled by the caller.
 const DOWNHILL_MAX := {"slide": 32.0, "run": 24.0}
+# Snow steeper than this (horizontal part of the floor normal, ~3 degrees) counts as a slope.
+const SNOW_SLIDE_SLOPE := 0.05
+# A penguin waits this long before standing up, so moguls and seams don't flicker the pose.
+const BELLY_STAND_DELAY := 0.25
+var _stand_t := 0.0
 
 
 func _move_downhill(delta: float, mv: Vector2, dir: Vector3, speed: float) -> void:
@@ -537,7 +542,21 @@ func _move_downhill(delta: float, mv: Vector2, dir: Vector3, speed: float) -> vo
 	var hs := hv.length()
 	var was_belly := belly
 	if on_floor:
-		belly = penguin and surf.ice
+		var want := false
+		if penguin and surf.ice:
+			want = true
+		elif penguin and surf.snow:
+			# Snow: only while heading down a real slope, never on the flat or climbing back up.
+			var n := get_floor_normal()
+			var down := Vector3(n.x, 0, n.z)
+			want = down.length() > SNOW_SLIDE_SLOPE and hs > 1.5 and hv.dot(down.normalized()) > hs * 0.3
+		if want:
+			belly = true
+			_stand_t = 0.0
+		elif belly:
+			_stand_t += delta
+			if _stand_t >= BELLY_STAND_DELAY or not penguin:
+				belly = false
 	elif not penguin:
 		belly = false
 	if belly and not was_belly:
