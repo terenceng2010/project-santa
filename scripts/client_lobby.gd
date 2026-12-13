@@ -89,11 +89,17 @@ func _build_ui() -> void:
 	env.environment.ambient_light_color = Color(0.6, 0.65, 0.8)
 	sv.add_child(env)
 
+	# The right-hand column scrolls, so nothing falls off the bottom of a short window or a phone.
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root.add_child(scroll)
 	var col := VBoxContainer.new()
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.alignment = BoxContainer.ALIGNMENT_CENTER
 	col.add_theme_constant_override("separation", 14)
-	root.add_child(col)
+	scroll.add_child(col)
 
 	var title := Label.new()
 	title.text = "PROJECT SANTA"
@@ -147,7 +153,7 @@ func _build_ui() -> void:
 	pick.add_theme_constant_override("separation", 12)
 	col.add_child(pick)
 	var prev := _button("<", 44)
-	prev.custom_minimum_size = Vector2(110, 100)
+	prev.custom_minimum_size = Vector2(110, 80)
 	prev.pressed.connect(_cycle.bind(-1))
 	pick.add_child(prev)
 	name_label = Label.new()
@@ -156,7 +162,7 @@ func _build_ui() -> void:
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pick.add_child(name_label)
 	var nxt := _button(">", 44)
-	nxt.custom_minimum_size = Vector2(110, 100)
+	nxt.custom_minimum_size = Vector2(110, 80)
 	nxt.pressed.connect(_cycle.bind(1))
 	pick.add_child(nxt)
 
@@ -176,35 +182,39 @@ func _build_ui() -> void:
 	for t in 2:
 		var b := _button("%s TEAM" % Game.TEAM_NAMES[t].to_upper(), 30)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.custom_minimum_size.y = 90
+		b.custom_minimum_size.y = 70
 		b.pressed.connect(_set_team.bind(t))
 		teams.add_child(b)
 		team_buttons.append(b)
 
 	ready_button = _button("READY", 40)
-	ready_button.custom_minimum_size.y = 110
+	ready_button.custom_minimum_size.y = 80
 	ready_button.pressed.connect(_toggle_ready)
 	col.add_child(ready_button)
-	# Room leader controls (dedicated server): map, name tags, and the start button.
+	# Room leader controls (dedicated server), right under READY in one row: map / mode, name tags, start.
 	leader_row = HBoxContainer.new()
 	leader_row.add_theme_constant_override("separation", 12)
 	leader_row.visible = false
 	col.add_child(leader_row)
-	map_cycle = _button("CHANGE MAP", 22)
+	map_cycle = _button("MAP / MODE", 20)
 	map_cycle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	map_cycle.custom_minimum_size.y = 60
+	map_cycle.size_flags_stretch_ratio = 1.3
+	map_cycle.custom_minimum_size.y = 64
 	map_cycle.pressed.connect(Net.request_map.bind(1))
 	leader_row.add_child(map_cycle)
-	tags_button = _button("NAME TAGS: ON", 22)
+	tags_button = _button("NAME TAGS: ON", 20)
 	tags_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tags_button.custom_minimum_size.y = 60
+	tags_button.size_flags_stretch_ratio = 0.7
+	tags_button.custom_minimum_size.y = 64
 	tags_button.pressed.connect(func(): Net.request_tags(not bool(Net.lobby_info.get("tags", true))))
 	leader_row.add_child(tags_button)
-	start_button = _button("START THE MATCH (you run the room)", 26)
-	start_button.custom_minimum_size.y = 70
+	start_button = _button("START", 24)
+	start_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	start_button.size_flags_stretch_ratio = 1.3
+	start_button.custom_minimum_size.y = 64
 	start_button.pressed.connect(Net.request_start)
 	start_button.visible = false
-	col.add_child(start_button)
+	leader_row.add_child(start_button)
 
 	players_label = Label.new()
 	players_label.add_theme_font_size_override("font_size", 18)
@@ -323,6 +333,9 @@ func _refresh() -> void:
 	var leading: bool = connected and my_entry.get("leader", false) and not info.get("in_match", false)
 	start_button.visible = leading
 	start_button.disabled = not info.get("teams_ok", true)
+	start_button.text = "START THE MATCH" if not start_button.disabled else "START: needs both teams"
+	var cur := Game.map_info()
+	map_cycle.text = "MAP / MODE: %s (%s)" % [cur.name, "Race" if cur.mode == "race" else "Heist"]
 	leader_row.visible = leading
 	tags_button.text = "NAME TAGS: %s" % ("ON" if info.get("tags", true) else "OFF")
 	var leader_name := ""
