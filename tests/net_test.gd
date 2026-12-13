@@ -79,6 +79,14 @@ func _host() -> void:
 	check(local.hp < hp, "remote player's shots hit the host's player")
 	if local.hp >= hp:
 		print("  debug: dist=%.1f remote_dead=%s shots=%d weapon=%s pitch=%.2f local_prot=%.1f" % [local.global_position.distance_to(remote.global_position), remote.dead, remote.shot_count, remote.current_weapon().name, remote.pitch, local.protection])
+	# Class change: put the client's reindeer at its home base; the client picks Elf.
+	remote.global_position = m.world.base_center(remote.team) + Vector3(0, 0.3, 0)
+	var t5 := 0.0
+	while remote.char_id == "reindeer" and t5 < 15.0:
+		remote.global_position = m.world.base_center(remote.team) + Vector3(0, 0.3, 0)
+		await wait(0.1)
+		t5 += 0.1
+	check(remote.char_id == "elf", "client's class change reached the host (got %s)" % remote.char_id)
 	var t4 := 0.0
 	while not Net.remote_inputs.keys().any(func(k): return k != id and Net.remote_inputs[k] == remote.input) and t4 < 30.0:
 		await wait(0.1)
@@ -128,6 +136,22 @@ func _client() -> void:
 	check(me.shot_count > 0, "client sees its own shots")
 	var host_player: Player = m.by_slot[0]
 	check(host_player.hp < host_player.stats.hp, "client sees the host's player take damage")
+	var t5 := 0.0
+	while not me.at_home() and t5 < 5.0:
+		await wait(0.1)
+		t5 += 0.1
+	await wait(0.5)
+	for step in ["class", "right", "confirm"]:
+		m.client_input.forced[step] = true
+		await wait(0.1)
+		m.client_input.forced[step] = false
+		await wait(0.1)
+	t5 = 0.0
+	while me.char_id != "elf" and t5 < 5.0:
+		await wait(0.1)
+		t5 += 0.1
+	check(me.char_id == "elf" and me.weapons()[0] == "toy_crossbow", "client picks Elf at home base and gets its weapons")
+	check(me.class_cooldown > 0.0, "client sees the swap cooldown")
 	var old_id := multiplayer.get_unique_id()
 	Net._drop_and_reconnect("test drop")
 	var t2 := 0.0

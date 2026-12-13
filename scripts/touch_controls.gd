@@ -8,6 +8,8 @@ const LOOK_SENS := 0.0045
 const STICK_RADIUS := 110.0
 
 var input: PlayerInput
+var game_match: Node
+var _drawn_picker := -2
 var _touches := {}
 var _stick_origin := Vector2.ZERO
 var _stick_pos := Vector2.ZERO
@@ -35,6 +37,34 @@ func _process(_delta: float) -> void:
 	if input != null and input.touch_zoom_on != _drawn_zoom:
 		_drawn_zoom = input.touch_zoom_on
 		queue_redraw()
+	var me := _me()
+	var pk := (me.picker_index if me.picker_open else -1) if me else -2
+	if pk != _drawn_picker or (me and _class_button_shown() != _drawn_class):
+		_drawn_picker = pk
+		queue_redraw()
+
+
+func _me() -> Player:
+	return game_match.own_player if game_match else null
+
+
+# The CLASS button shows in the heist while a change is possible: splatted or at the home base.
+var _drawn_class := false
+
+
+func _class_button_shown() -> bool:
+	var me := _me()
+	return me != null and game_match.class_change_allowed() and (me.dead or me.at_home() or me.picker_open)
+
+
+# Picker: one big round button per class across the middle of the screen.
+func _picker_buttons() -> Array:
+	var out := []
+	var n := Characters.ORDER.size()
+	var gap := minf(170.0, size.x / (n + 0.5))
+	for i in n:
+		out.append([i, Characters.CLASSES[Characters.ORDER[i]].name, Vector2(size.x * 0.5 + (i - (n - 1) * 0.5) * gap, size.y * 0.42), minf(70.0, gap * 0.45)])
+	return out
 
 
 func _fit() -> void:
@@ -54,7 +84,8 @@ func _buttons() -> Array:
 		["switch", "SWAP", Vector2(w - 520, h - 90), 52.0],
 		["interact", "USE", Vector2(w - 270, 120), 52.0],
 		["drop", "DROP", Vector2(w - 120, 120), 52.0],
-	] + ([["view", "VIEW", Vector2(w - 420, 120), 52.0]] if Game.is_race() else [])
+	] + ([["view", "VIEW", Vector2(w - 420, 120), 52.0]] if Game.is_race() else []) \
+		+ ([["class", "CLASS", Vector2(w - 420, 120), 52.0]] if _class_button_shown() else [])
 
 
 func _button_at(pos: Vector2) -> String:
@@ -69,6 +100,14 @@ func _input(event: InputEvent) -> void:
 		return
 	if event is InputEventScreenTouch:
 		var pos: Vector2 = event.position
+		var me := _me()
+		if event.pressed and me and me.picker_open:
+			for pb in _picker_buttons():
+				if pos.distance_to(pb[2]) <= pb[3] * 1.1:
+					me.picker_choose(pb[0])
+					queue_redraw()
+					get_viewport().set_input_as_handled()
+					return
 		if event.pressed:
 			var b := _button_at(pos)
 			if b == "zoom":
@@ -112,6 +151,16 @@ func _input(event: InputEvent) -> void:
 
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
+	_drawn_class = _class_button_shown()
+	var me := _me()
+	if me and me.picker_open:
+		for pb in _picker_buttons():
+			var cur: bool = Characters.ORDER[pb[0]] == me.char_id
+			var sel: bool = pb[0] == me.picker_index
+			draw_circle(pb[2], pb[3], Color(1, 0.9, 0.4, 0.9) if sel else Color(1, 1, 1, 0.7 if cur else 0.5))
+			draw_arc(pb[2], pb[3], 0, TAU, 40, Color(0, 0, 0, 0.8), 3.0)
+			var tw := font.get_string_size(pb[1], HORIZONTAL_ALIGNMENT_CENTER, -1, 20).x
+			draw_string(font, pb[2] + Vector2(-tw * 0.5, 7), pb[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(0, 0, 0, 0.95))
 	for b in _buttons():
 		var held: bool = input != null and (input.touch_held.get(b[0], false) or (b[0] == "zoom" and input.touch_zoom_on))
 		draw_circle(b[2], b[3], Color(1, 1, 1, 0.75 if held else 0.45))

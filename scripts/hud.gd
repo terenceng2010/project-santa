@@ -12,6 +12,7 @@ var prompt_label: Label
 var feed_label: Label
 var hp_bar: ProgressBar
 var net_label: Label
+var picker_label: Label
 var _feed: Array = []
 
 
@@ -27,6 +28,8 @@ func _ready() -> void:
 	prompt_label = _label(Control.PRESET_CENTER_BOTTOM, 20, HORIZONTAL_ALIGNMENT_CENTER)
 	prompt_label.position.y -= 44
 	feed_label = _label(Control.PRESET_TOP_RIGHT, 16, HORIZONTAL_ALIGNMENT_RIGHT)
+	picker_label = _label(Control.PRESET_CENTER, 24, HORIZONTAL_ALIGNMENT_CENTER)
+	picker_label.position.y -= 150
 	if Net.is_client():
 		net_label = _label(Control.PRESET_TOP_LEFT, 15, HORIZONTAL_ALIGNMENT_LEFT)
 		net_label.modulate = Color(1, 1, 1, 0.75)
@@ -128,6 +131,10 @@ func _process(delta: float) -> void:
 		center_label.text = "Splatted! Back at the last checkpoint in %d" % maxi(1, ceili(player.respawn_timer))
 	elif player.dead:
 		center_label.text = "Splatted! Back in %d" % int(ceil(player.respawn_timer))
+		if player.pending_class != "":
+			center_label.text += "\nRespawning as a %s" % Characters.CLASSES[player.pending_class].name
+		if game_match.class_change_allowed() and not player.picker_open:
+			center_label.text += "\n%s: change class" % player.input.class_key_name()
 	elif player.out_of_ammo() and player.can_fire():
 		center_label.text = "OUT OF AMMO\nRefill at your home base, or switch weapon"
 	elif player.carrying:
@@ -154,8 +161,38 @@ func _process(delta: float) -> void:
 		prompt = "Hold jump to flap-glide"
 	elif player.swimming:
 		prompt = "Swimming" + (" (fast!)" if player.char_id == "penguin" else "")
+	if game_match.class_change_allowed() and not player.dead and not player.picker_open and player.at_home() \
+			and not player.carrying and not player.sleigh_partner:
+		var swap := "%s: change class" % player.input.class_key_name() if player.class_cooldown <= 0.0 \
+			else "Class change ready in %d s" % ceili(player.class_cooldown)
+		prompt = swap if prompt == "" else prompt + "\n" + swap
 	prompt_label.text = prompt
+	picker_label.text = _picker_text()
 	queue_redraw()
+
+
+func _picker_text() -> String:
+	if not player.picker_open:
+		return ""
+	var names: Array[String] = []
+	for i in Characters.ORDER.size():
+		var c: Dictionary = Characters.CLASSES[Characters.ORDER[i]]
+		names.append(("[%s]" % c.name) if i == player.picker_index else c.name)
+	var id: String = Characters.ORDER[player.picker_index]
+	var pick: Dictionary = Characters.CLASSES[id]
+	var status := ""
+	if player.dead:
+		status = "Respawn as a %s" % pick.name
+	elif id == player.char_id:
+		status = "You're already a %s" % pick.name
+	else:
+		status = player.class_block_reason()
+		if status == "":
+			status = "Switch now (you keep your share of HP)"
+	var lines := ["CHANGE CLASS", "  ".join(names), pick.tagline, status]
+	if player.input.kind != PlayerInput.Kind.TOUCH:
+		lines.append(player.input.picker_keys_hint())
+	return "\n".join(lines)
 
 
 func _race_top() -> String:
@@ -220,6 +257,8 @@ func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(0.05, 0.3, 0.55, 0.35))
 	if player.hurt_flash > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, size), Color(1, 0, 0, player.hurt_flash * 0.8))
+	if player.picker_open:
+		draw_rect(picker_label.get_rect().grow(14), Color(0.03, 0.05, 0.12, 0.6))
 	if player.dead or player.is_driver:
 		return
 	var c := size * 0.5

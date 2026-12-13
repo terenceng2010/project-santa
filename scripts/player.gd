@@ -62,6 +62,13 @@ var zooming := false
 var frozen := false
 var checkpoint_sample := 0
 var zoom_level := 1.0
+# Heist class change: the class to respawn as (picked while splatted), and the wait between swaps
+# at the home base. The picker itself is local UI on the device that controls this player.
+const CLASS_SWAP_COOLDOWN := 20.0
+var pending_class := ""
+var class_cooldown := 0.0
+var picker_open := false
+var picker_index := 0
 # Network: on clients every player is a puppet driven by host snapshots.
 var puppet := false
 var net_on_floor := true
@@ -316,6 +323,7 @@ func _idle_tick(delta: float) -> void:
 	hit_marker = maxf(0.0, hit_marker - delta)
 	regrab_cooldown = maxf(0.0, regrab_cooldown - delta)
 	protection = maxf(0.0, protection - delta)
+	class_cooldown = maxf(0.0, class_cooldown - delta)
 	if dead and not game_match.match_over:
 		respawn_timer -= delta
 		if respawn_timer <= 0.0:
@@ -328,6 +336,8 @@ func _tick(delta: float) -> void:
 	regrab_cooldown = maxf(0.0, regrab_cooldown - delta)
 	protection = maxf(0.0, protection - delta)
 	stagger = maxf(0.0, stagger - delta)
+	class_cooldown = maxf(0.0, class_cooldown - delta)
+	picker_tick(input)
 	if game_match.match_over:
 		return
 	if dead:
@@ -1148,6 +1158,10 @@ func die(killer: Player) -> void:
 
 
 func _respawn() -> void:
+	if pending_class != "" and pending_class != char_id:
+		change_class(pending_class)
+		game_match.announce("%s is back as a %s" % [label(), stats.name])
+	pending_class = ""
 	dead = false
 	hp = stats.hp
 	visible = true
@@ -1161,6 +1175,139 @@ func _respawn() -> void:
 	_set_swim_body(false)
 	place_at_spawn()
 	_hist.clear()
+
+
+# Swap this player to another class in place: body, hitbox, weapons and ammo. Runs on the host
+# for the real change and on clients when a snapshot shows the new class.
+func change_class(id: String) -> void:
+	if id == char_id or not Characters.CLASSES.has(id):
+		return
+	char_id = id
+	stats = Characters.CLASSES[id]
+	capsule.radius = stats.radius
+	capsule.height = maxf(stats.height, stats.radius * 2.0)
+	col_shape.position.y = capsule.height * 0.5
+	_set_swim_body(swimming)
+	hp = minf(hp, stats.hp)
+	if view_root:
+		remove_child(view_root)
+		view_root.queue_free()
+	view_models.clear()
+	hand_models.clear()
+	var was_visible := model.visible
+	_lean.remove_child(model)
+	model.queue_free()
+	model = ModelBuilder.build(char_id, Game.TEAM_COLORS[team])
+	model.visible = was_visible
+	_lean.add_child(model)
+	_build_weapon_models()
+	ModelBuilder.set_layers(self, own_layer_bit())
+	if _chase_layers:
+		ModelBuilder.set_layers(model, own_layer_bit() | view_layer_bit())
+	_build_view_models()
+	name_tag.text = label()
+	name_tag.position.y = stats.height + 0.45
+	ammo.clear()
+	refill_ammo()
+	weapon_index = 0
+	air_jumps = 0
+	gliding = false
+	belly = false
+	_belly_t = 0.0
+	zooming = false
+	zoom_level = 1.0
+
+
+# Why this living player can't swap class right now, or "" if they can.
+func class_block_reason() -> String:
+	if carrying:
+		return "Can't change class while carrying a present"
+	if sleigh_partner:
+		return "Leave the sleigh to change class"
+	if not at_home():
+		return "Change class at your home base, or while splatted"
+	if class_cooldown > 0.0:
+		return "Class change ready in %d s" % ceili(class_cooldown)
+	return ""
+
+
+# Host: a class change asked for by this player's device. Splatted players respawn as the new
+# class; living ones swap on the spot at their home base, keeping their share of HP.
+func try_change_class(id: String) -> void:
+	if not Characters.CLASSES.has(id) or not game_match.class_change_allowed():
+		return
+	if dead:
+		pending_class = "" if id == char_id else id
+		return
+	if id == char_id or class_block_reason() != "":
+		return
+	var share := hp / float(stats.hp)
+	change_class(id)
+	hp = maxf(1.0, share * float(stats.hp))
+	class_cooldown = CLASS_SWAP_COOLDOWN
+	var who := display_name if display_name != "" else "P%d" % (slot + 1)
+	game_match.announce("%s switched to %s" % [who, stats.name])
+
+
+# The class picker, run for the device that controls this player (local players on the host,
+# the client's own player on a phone or PC). Movement and buttons are held off while it's open.
+const PICKER_BLOCKS := ["move", "fire", "jump", "switch", "interact", "drop", "melee", "zoom", "w1", "w2", "w3", "w4"]
+var _picker_input: PlayerInput
+var _picker_release := false
+
+
+func picker_tick(inp: PlayerInput) -> void:
+	if inp == null or inp.kind == PlayerInput.Kind.NET:
+		return
+	if not game_match.class_change_allowed():
+		close_picker()
+	elif inp.just("class"):
+		if picker_open:
+			close_picker()
+		else:
+			open_picker(inp)
+	elif picker_open:
+		var n := Characters.ORDER.size()
+		if inp.just("left"):
+			picker_index = posmod(picker_index - 1, n)
+		if inp.just("right"):
+			picker_index = posmod(picker_index + 1, n)
+		if inp.just("leave"):
+			close_picker()
+		elif inp.just("confirm"):
+			picker_choose(picker_index)
+	# Keep buttons held off until the key that closed the picker is let go, so Space doesn't jump.
+	if _picker_release and not picker_open and _picker_input:
+		if not (inp.held("confirm") or inp.held("leave") or inp.held("class")):
+			_picker_release = false
+			for a in PICKER_BLOCKS:
+				_picker_input.forced.erase(a)
+
+
+func open_picker(inp: PlayerInput) -> void:
+	picker_open = true
+	_picker_release = false
+	_picker_input = inp
+	picker_index = maxi(0, Characters.ORDER.find(pending_class if pending_class != "" else char_id))
+	for a in PICKER_BLOCKS:
+		inp.forced[a] = Vector2.ZERO if a == "move" else false
+	inp.touch_zoom_on = false
+
+
+func close_picker() -> void:
+	if not picker_open:
+		return
+	picker_open = false
+	_picker_release = true
+
+
+func picker_choose(i: int) -> void:
+	picker_index = i
+	var id: String = Characters.ORDER[i]
+	if not dead and id != char_id and class_block_reason() != "":
+		return
+	game_match.request_class(self, id)
+	close_picker()
 
 
 func enter_sleigh(partner: Player, as_driver: bool) -> void:
@@ -1208,7 +1355,8 @@ func net_state() -> PackedFloat32Array:
 	var out := PackedFloat32Array([slot, global_position.x, global_position.y, global_position.z, yaw, pitch,
 		velocity.x, velocity.y, velocity.z, hp, flags, weapon_index, protection, respawn_timer, zoom_level,
 		hurt_flash, hit_marker, shot_count, melee_count, sleigh_partner.slot if sleigh_partner else -1,
-		input.last_seq if input and input.kind == PlayerInput.Kind.NET else -1, air_jumps, stagger])
+		input.last_seq if input and input.kind == PlayerInput.Kind.NET else -1, air_jumps, stagger,
+		Characters.ORDER.find(char_id), class_cooldown])
 	for id in weapons():
 		out.append(ammo.get(id, -1.0))
 	return out
@@ -1216,18 +1364,25 @@ func net_state() -> PackedFloat32Array:
 
 # Indices after decoding: 0 slot, 1 position, 2 yaw, 3 pitch, 4 velocity, 5 hp, 6 flags, 7 weapon,
 # 8 ammo list, 9 protection, 10 respawn timer, 11 zoom, 12 hurt flash, 13 hit marker, 14 shots,
-# 15 melees, 16 sleigh partner slot, 17 last input seq the host used, 18 air jumps, 19 stagger.
+# 15 melees, 16 sleigh partner slot, 17 last input seq the host used, 18 air jumps, 19 stagger,
+# 20 class id, 21 class swap cooldown.
 static func decode_state(f: PackedFloat32Array) -> Array:
 	var ammo_list := []
-	for i in range(23, f.size()):
+	for i in range(25, f.size()):
 		ammo_list.append(f[i])
 	return [int(f[0]), Vector3(f[1], f[2], f[3]), f[4], f[5], Vector3(f[6], f[7], f[8]), f[9], int(f[10]),
 		int(f[11]), ammo_list, f[12], f[13], f[14], f[15], f[16], int(f[17]), int(f[18]), int(f[19]),
-		int(f[20]), int(f[21]), f[22]]
+		int(f[20]), int(f[21]), f[22], Characters.ORDER[clampi(int(f[23]), 0, Characters.ORDER.size() - 1)], f[24]]
 
 
 # own = this client's player: it keeps its locally aimed yaw and pitch. host_ms = the snapshot's host time.
 func net_apply_state(st: Array, own: bool, by_slot: Dictionary, host_ms := 0) -> void:
+	if st.size() > 21:
+		if st[20] != char_id:
+			change_class(st[20])
+			if pending_class == char_id:
+				pending_class = ""
+		class_cooldown = st[21]
 	var was_dead := dead
 	var was_swimming := swimming
 	var old_hp := hp
@@ -1255,6 +1410,8 @@ func net_apply_state(st: Array, own: bool, by_slot: Dictionary, host_ms := 0) ->
 		zoom_level = st[11]
 	hp = st[5]
 	dead = flags & 1 != 0
+	if was_dead and not dead:
+		pending_class = ""
 	net_on_floor = flags & 16 != 0
 	weapon_index = st[7]
 	var ammo_list: Array = st[8]

@@ -53,6 +53,7 @@ var start_clock := -HEIST_COUNTDOWN
 
 func _ready() -> void:
 	randomize()
+	add_to_group("match")
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	arena = Node3D.new()
 	arena.process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -399,6 +400,7 @@ func _add_touch_controls() -> void:
 	add_child(layer)
 	var tc := TouchControls.new()
 	tc.input = client_input
+	tc.game_match = self
 	layer.add_child(tc)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -408,6 +410,8 @@ func _client_tick(delta: float) -> void:
 		return
 	if own_player.dead:
 		client_input.touch_zoom_on = false
+	client_input.poll()
+	own_player.picker_tick(client_input)
 	var lk := client_input.look(delta) / maxf(own_player.zoom_level, 1.0)
 	own_player.yaw = wrapf(own_player.yaw + lk.x, -PI, PI)
 	own_player.pitch = clampf(own_player.pitch + lk.y, deg_to_rad(-85), deg_to_rad(85))
@@ -772,6 +776,28 @@ func announce(text: String) -> void:
 	get_tree().create_timer(4.0).timeout.connect(func(): tv_messages.erase(text))
 	for h in huds:
 		h.push_message(text)
+
+
+# Heist only: players may change class while splatted or at their home base.
+func class_change_allowed() -> bool:
+	return race == null and not match_over and world.has_bases()
+
+
+func request_class(p: Player, id: String) -> void:
+	if Net.is_client():
+		if p.dead:
+			p.pending_class = "" if id == p.char_id else id
+		Net.request_class(id)
+	else:
+		p.try_change_class(id)
+
+
+# Host: a client asked to change class; find the player its input drives.
+func remote_class_request(inp: PlayerInput, id: String) -> void:
+	for p in players:
+		if p.input == inp:
+			p.try_change_class(id)
+			return
 
 
 func free_for_all() -> bool:

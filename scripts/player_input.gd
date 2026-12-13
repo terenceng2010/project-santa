@@ -53,7 +53,7 @@ func poll() -> void:
 		for a in Net.BUTTONS:
 			_net_frame[a] = _net_held.get(a, false) or _net_pressed.get(a, false)
 		_net_pressed.clear()
-	for a in ["jump", "switch", "interact", "drop", "melee", "w1", "w2", "w3", "w4", "zoom", "left", "right", "up", "down", "confirm", "leave", "info"]:
+	for a in ["jump", "switch", "interact", "drop", "melee", "w1", "w2", "w3", "w4", "zoom", "left", "right", "up", "down", "confirm", "leave", "info", "class"]:
 		var now := _held(a)
 		_edge[a] = now and not _prev.get(a, false)
 		_prev[a] = now
@@ -73,6 +73,22 @@ func drop_key_name() -> String:
 		Kind.KB_LEFT: return "G"
 		Kind.KB_RIGHT: return "Y"
 		_: return "B"
+
+
+func class_key_name() -> String:
+	match kind:
+		Kind.TOUCH, Kind.NET: return "CLASS"
+		Kind.KB_LEFT: return "B"
+		Kind.KB_RIGHT: return ","
+		_: return "D-pad down"
+
+
+func picker_keys_hint() -> String:
+	match kind:
+		Kind.TOUCH, Kind.NET: return "Tap a class to pick it, CLASS to close"
+		Kind.KB_LEFT: return "A / D to choose, Space to confirm, B to close"
+		Kind.KB_RIGHT: return "J / L to choose, H to confirm, comma to close"
+		_: return "D-pad to choose, A to confirm, B to close"
 
 
 func zoom_key_name() -> String:
@@ -145,6 +161,7 @@ func _held(action: String) -> bool:
 				"w4": return _key(KEY_4)
 				"melee": return _key(KEY_V) or Input.is_mouse_button_pressed(MOUSE_BUTTON_MIDDLE)
 				"zoom": return Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) or _key(KEY_C)
+				"class": return _key(KEY_B)
 		Kind.KB_RIGHT:
 			match action:
 				"jump": return _key(KEY_H)
@@ -153,6 +170,7 @@ func _held(action: String) -> bool:
 				"drop": return _key(KEY_Y)
 				"melee": return _key(KEY_N) or _key(KEY_KP_1)
 				"zoom": return _key(KEY_M) or _key(KEY_KP_2)
+				"class": return _key(KEY_COMMA) or _key(KEY_KP_3)
 		Kind.PAD:
 			if joy < 0:
 				return false
@@ -163,6 +181,7 @@ func _held(action: String) -> bool:
 				"drop": return Input.is_joy_button_pressed(joy, JOY_BUTTON_B)
 				"melee": return Input.is_joy_button_pressed(joy, JOY_BUTTON_RIGHT_STICK)
 				"zoom": return Input.get_joy_axis(joy, JOY_AXIS_TRIGGER_LEFT) > 0.4
+				"class": return Input.is_joy_button_pressed(joy, JOY_BUTTON_DPAD_DOWN)
 	return false
 
 
